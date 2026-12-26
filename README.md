@@ -99,7 +99,7 @@ File APK sau khi build nằm tại: `build/app/outputs/flutter-apk/app-release.a
 ## 🤖 Tự động hóa CI/CD (GitHub Actions)
 
 Mỗi khi mã nguồn mới được push lên nhánh `main`, workflow [`.github/workflows/android-release.yml`](.github/workflows/android-release.yml) sẽ tự động:
-1. Chạy `flutter analyze` và `flutter test`.
-2. Biên dịch bản `flutter build apk --release` (R8/ProGuard + tối ưu icon font).
+1. Kiểm tra khóa ký trong GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`), rồi chạy `flutter analyze` và `flutter test`.
+2. Biên dịch bản `flutter build apk --release` (R8/ProGuard + tối ưu icon font), ký bằng khóa cố định để người dùng cài đè bản mới mà không mất dữ liệu.
 3. Tạo phiên bản GitHub Release mới (`v1.0.<run_number>`) kèm file `ChronoGlass-v1.0.<run_number>.apk`.
 4. Tự động cập nhật số phiên bản, ngày phát hành và link tải trực tiếp ngay trong `README.md` này (sử dụng `[skip ci]` để tránh vòng lặp vô hạn).

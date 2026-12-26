@@ -24,7 +24,8 @@ Every push to `main` (except README-only changes) publishes a public GitHub Rele
 - Pushing to `main` ships to users.
 - Pull before pushing again, since the bot adds a commit after each release.
 - Do not hand-edit README content between the `VERSION_BADGE_*` / `RELEASE_INFO_*` markers.
-- `version:` in `pubspec.yaml` is not what drives the release tag.
+- `version:` in `pubspec.yaml` drives neither the release tag nor the APK version; CI passes the run number as `versionCode` and `1.0.<run_number>` as `versionName`.
+- CI signs with a permanent key from the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` (alias `chronoglass`) and fails without them. Replacing that key forces every user to uninstall and lose their data. Local release builds fall back to the debug key.
 
 ## Architecture
 
