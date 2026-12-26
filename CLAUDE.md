@@ -64,6 +64,7 @@ The second channel, `com.chronoglass.app/system`, covers permission checks, sett
 - `LocalDatabase` is at `dbVersion` 2. Any schema change needs a version bump, an `_onUpgrade` step, and Kotlin code that copes with the old schema (the native side can run after an update before Flutter has migrated).
 - Enums are stored in SQLite by index (append only) but in JSON backups by name.
 - `AlertMode.standard` is legacy: models force everything to `strongAlarm`.
+- Built-in ringtones must be openly licensed: the `.mp3` files in `assets/sounds/` come from AOSP (see `LICENSE-AOSP.txt` there). Phone makers' own tones (Apple, Samsung, Xiaomi) are copyrighted. Use MP3 or WAV, since iOS cannot play Ogg.
 - Legacy sound IDs (`aurora_chime`, `crystal_pulse`, `deep_horizon`) are remapped in `RingtoneService.resolveRingtone`.
 - `overlay_alarm_pill.xml` is used both as an overlay view and as notification `RemoteViews`, so only RemoteViews-supported widgets are allowed in it. `notification_alarm_compact.xml` shares its view ids.
 - Android notification channels are immutable once created; changing the alarm channel's settings requires a new `CHANNEL_ID` suffix (currently `_v4`).

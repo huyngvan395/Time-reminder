@@ -1,3 +1,5 @@
+import '../../domain/entities/ringtone_item.dart';
+
 /// Vietnamese (default) and English UI text.
 class AppStrings {
   final String locale;
@@ -120,8 +122,9 @@ class AppStrings {
         'Thời điểm này đã qua. Hãy chọn giờ khác.',
         'That time has passed. Pick a later one.',
       );
-  String get titleRequiredError =>
-      _t('Hãy nhập nội dung cần nhắc.', 'Enter what to be reminded about.');
+
+  /// Used when a reminder is saved without a title.
+  String get defaultTitle => _t('Nhắc nhở', 'Reminder');
   String get deleteOne => _t('Chỉ xóa ngày này', 'Delete only this date');
   String deleteBatch(int n) => _t('Xóa cả nhóm ($n ngày)', 'Delete all $n dates');
   String get deleteBatchTitle =>
@@ -133,7 +136,11 @@ class AppStrings {
   String get select => _t('Chọn', 'Select');
   String get addRingtoneFromDevice => _t('Thêm từ máy', 'Add from device');
   String get myRingtones => _t('Của tôi', 'Mine');
-  String get builtInRingtones => _t('Có sẵn', 'Built in');
+  String ringtoneGroup(RingtoneGroup group) => switch (group) {
+        RingtoneGroup.chronoGlass => _t('Giai điệu ChronoGlass', 'ChronoGlass tunes'),
+        RingtoneGroup.android => _t('Phổ biến trên máy Android', 'Popular on Android phones'),
+        RingtoneGroup.clock => _t('Kiểu đồng hồ báo thức', 'Alarm clock sounds'),
+      };
   String get systemDefaultRingtone => _t('Mặc định của app', 'App default');
   String get ringtoneImported => _t('Đã thêm nhạc chuông', 'Ringtone added');
   String get ringtoneDeleted => _t('Đã xóa nhạc chuông', 'Ringtone removed');

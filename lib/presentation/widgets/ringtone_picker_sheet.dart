@@ -201,11 +201,13 @@ class _RingtonePickerSheetState extends State<RingtonePickerSheet> {
                       for (final item in _customRingtones)
                         _row(item, playingId, onDelete: () => _deleteCustom(item)),
                     ]),
-                  SectionHeader(s.builtInRingtones),
-                  _group([
-                    for (final item in service.builtInRingtones)
-                      _row(item, playingId),
-                  ]),
+                  for (final group in RingtoneGroup.values) ...[
+                    SectionHeader(s.ringtoneGroup(group)),
+                    _group([
+                      for (final item in service.builtInRingtones)
+                        if (item.group == group) _row(item, playingId),
+                    ]),
+                  ],
                 ],
               ),
             ),

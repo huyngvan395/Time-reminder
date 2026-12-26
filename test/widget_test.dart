@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:chronoglass/core/constants/app_constants.dart';
 import 'package:chronoglass/core/utils/recurrence_calculator.dart';
 import 'package:chronoglass/data/models/reminder_model.dart';
@@ -134,10 +135,17 @@ void main() {
     });
   });
 
+  test('every built-in ringtone has its own id and an existing file', () {
+    final tones = AppConstants.builtInRingtones;
+    expect(tones.map((t) => t.id).toSet(), hasLength(tones.length));
+    for (final t in tones) {
+      expect(File('assets/${t.assetPath}').existsSync(), isTrue, reason: t.id);
+    }
+  });
+
   group('RingtoneService resolution', () {
     test('resolves system_default, built-in, legacy, and missing IDs gracefully', () {
       final svc = RingtoneService.instance;
-      expect(svc.builtInRingtones.length, 6);
 
       final defResolved = svc.resolveRingtone(
         AppConstants.systemDefaultRingtoneToken,

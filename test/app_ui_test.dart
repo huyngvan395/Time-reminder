@@ -1,20 +1,35 @@
+import 'dart:io';
 import 'package:chronoglass/app.dart';
+import 'package:chronoglass/core/constants/app_constants.dart';
 import 'package:chronoglass/core/localization/app_strings.dart';
+import 'package:chronoglass/core/theme/app_theme.dart';
 import 'package:chronoglass/domain/entities/app_settings.dart';
 import 'package:chronoglass/domain/entities/checklist_item.dart';
 import 'package:chronoglass/domain/entities/history_log.dart';
 import 'package:chronoglass/domain/entities/reminder.dart';
 import 'package:chronoglass/presentation/screens/full_screen_alarm_screen.dart';
+import 'package:chronoglass/presentation/widgets/ringtone_picker_sheet.dart';
+import 'package:chronoglass/services/ringtone_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'support/fakes.dart';
 
 /// Overflowing layouts throw in tests, so walking through the app at different
 /// sizes is enough to catch them.
 void main() {
+  late Directory hiveDir;
+  tearDownAll(() async {
+    await Hive.close();
+    await hiveDir.delete(recursive: true);
+  });
+
   setUpAll(() async {
+    hiveDir = await Directory.systemTemp.createTemp('chronoglass_test');
+    Hive.init(hiveDir.path);
+    await RingtoneService.instance.init();
     await initializeDateFormatting();
     final loader = FontLoader('PlusJakartaSans');
     for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold']) {
@@ -134,6 +149,49 @@ void main() {
     );
     await settle(tester);
     expect(find.byTooltip(const AppStrings('vi').addReminder), findsWidgets);
+    await closeApp(tester);
+  });
+
+  for (final (locale, title) in const [('vi', 'Nhắc nhở'), ('en', 'Reminder')]) {
+    testWidgets('a reminder saved without a title is called "$title"',
+        (tester) async {
+      setSurface(tester, const Size(360, 740), 1);
+      final repository = FakeRepository();
+      await tester.pumpWidget(
+        ChronoGlassApp(
+          settingsSource: FakeSettingsSource(AppSettings(locale: locale)),
+          repository: repository,
+        ),
+      );
+      await settle(tester);
+      final s = AppStrings(locale);
+      await tester.tap(find.byTooltip(s.addReminder).hitTestable());
+      await settle(tester);
+      await tester.enterText(find.byType(TextField).first, '   ');
+      await tester.tap(find.text(s.save));
+      await settle(tester);
+      expect(repository.reminders.values.single.title, title);
+      await closeApp(tester);
+    });
+  }
+
+  testWidgets('the ringtone list fits and offers every sound', (tester) async {
+    setSurface(tester, const Size(320, 568), 1.5);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: const Scaffold(
+          body: RingtonePickerSheet(
+            selectedSoundId: 'oxygen',
+            globalDefaultId: 'morning_marimba',
+            strings: AppStrings('vi'),
+          ),
+        ),
+      ),
+    );
+    for (final tone in AppConstants.builtInRingtones) {
+      await tester.scrollUntilVisible(find.text(tone.nameVi), 150);
+    }
     await closeApp(tester);
   });
 

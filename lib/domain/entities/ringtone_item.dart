@@ -1,5 +1,8 @@
 import 'package:equatable/equatable.dart';
 
+/// Headings that the built-in ringtones are listed under, in display order.
+enum RingtoneGroup { chronoGlass, android, clock }
+
 class RingtoneItem extends Equatable {
   final String id;
   final String nameVi;
@@ -9,6 +12,7 @@ class RingtoneItem extends Equatable {
   final String? assetPath;
   final String? filePath;
   final bool isCustom;
+  final RingtoneGroup group;
 
   const RingtoneItem({
     required this.id,
@@ -19,6 +23,7 @@ class RingtoneItem extends Equatable {
     this.assetPath,
     this.filePath,
     this.isCustom = false,
+    this.group = RingtoneGroup.chronoGlass,
   });
 
   String label(String locale) => locale == 'vi' ? nameVi : nameEn;
@@ -59,5 +64,6 @@ class RingtoneItem extends Equatable {
         assetPath,
         filePath,
         isCustom,
+        group,
       ];
 }

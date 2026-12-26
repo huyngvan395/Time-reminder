@@ -45,7 +45,7 @@ Cài đặt trực tiếp bản phát hành chính thức mới nhất của **C
 - **Báo lại thông minh (Smart Snooze):** Tùy chỉnh chu kỳ báo lại (5p / 10p / 15p / 30p) và giới hạn số lần báo lại tối đa. Báo lại không làm lệch giờ của lịch lặp.
 
 ### 🎵 Trình quản lý Nhạc chuông tích hợp & Nhập từ máy
-- **6 giai điệu đa âm có sẵn:** *Ban mai Marimba*, *Chuông gió Cực Quang*, *Radar Kinh Điển*, *Bình minh Điện Tử*, *Đàn Hạc Thư Giãn*, và *Báo Thức Khẩn Cấp*.
+- **18 nhạc chuông có sẵn:** 6 giai điệu ChronoGlass, 9 chuông phổ biến trên máy Android (*Oxygen*, *Argon*, *Helium*…) và 3 kiểu đồng hồ báo thức (đồng hồ điện tử, còi, gà gáy). Chuông Android và đồng hồ lấy từ [Android Open Source Project](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/data/sounds), giấy phép [Apache 2.0](assets/sounds/LICENSE-AOSP.txt).
 - **Nhập nhạc chuông từ thiết bị:** Hỗ trợ `.mp3`, `.m4a`, `.wav`, `.ogg`, `.aac`, tự động sao chép vào bộ nhớ riêng của ứng dụng để luôn phát ổn định kể cả sau khi khởi động lại máy.
 - **Nghe thử trực tiếp** ngay trong giao diện chọn nhạc chuông ở cả phần Cài đặt chung lẫn từng lịch nhắc riêng biệt.
 

@@ -88,7 +88,6 @@ class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
   late String _soundId;
   late bool _important;
   late List<ChecklistItem> _checklist;
-  String? _titleError;
   String? _timeError;
 
   bool get _isNew => widget.existing == null;
@@ -169,13 +168,14 @@ class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
 
   // --- Building the reminder ---
 
-  Reminder _draft(DateTime date, DateTime now) {
+  Reminder _draft(DateTime date, DateTime now, AppStrings s) {
     final e = widget.existing;
+    final title = _titleController.text.trim();
     final picked = DateTime(date.year, date.month, date.day, _hour, _minute);
     final draft = Reminder(
       id: e?.id ?? _uuid.v4(),
       batchGroupId: e?.batchGroupId,
-      title: _titleController.text.trim(),
+      title: title.isEmpty ? s.defaultTitle : title,
       notes: _notesController.text.trim(),
       scheduledAt: picked,
       recurrenceType: _recurrence,
@@ -207,15 +207,11 @@ class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
 
   void _save(AppStrings s) {
     final now = DateTime.now();
-    final drafts = [for (final d in _dates.toList()..sort()) _draft(d, now)]
+    final drafts = [for (final d in _dates.toList()..sort()) _draft(d, now, s)]
         .where((r) => r.scheduledAt.isAfter(now))
         .toList();
-    setState(() {
-      _titleError =
-          _titleController.text.trim().isEmpty ? s.titleRequiredError : null;
-      _timeError = drafts.isEmpty ? s.pastDateError : null;
-    });
-    if (_titleError != null || _timeError != null) {
+    setState(() => _timeError = drafts.isEmpty ? s.pastDateError : null);
+    if (_timeError != null) {
       HapticFeedback.vibrate();
       return;
     }
@@ -417,15 +413,7 @@ class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
                     textCapitalization: TextCapitalization.sentences,
                     textInputAction: TextInputAction.next,
                     style: text.titleMedium,
-                    onChanged: (_) {
-                      if (_titleError != null) {
-                        setState(() => _titleError = null);
-                      }
-                    },
-                    decoration: InputDecoration(
-                      hintText: s.titleHint,
-                      errorText: _titleError,
-                    ),
+                    decoration: InputDecoration(hintText: s.titleHint),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -591,7 +579,7 @@ class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
     return ClockBuilder(
       builder: (context, now) {
         final first = (_dates.toList()..sort())
-            .map((d) => _draft(d, now).scheduledAt)
+            .map((d) => _draft(d, now, s).scheduledAt)
             .where((at) => at.isAfter(now))
             .firstOrNull;
         final error = _timeError ?? (first == null ? s.pastDateError : null);
