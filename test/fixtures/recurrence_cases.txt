@@ -1,0 +1,21 @@
+# Shared by recurrence_calculator_test.dart and RecurrenceEngineTest.kt.
+# name | type | weeklyDays | monthlyDay | lastDay | interval | unit | base | after | expected
+once never repeats | once | | | no | 1 | days | 2026-01-31T09:00 | 2026-01-31T10:00 | none
+weekly later the same day | weekly | 6 | | no | 1 | days | 2026-01-24T09:00 | 2026-01-31T08:00 | 2026-01-31T09:00
+weekly next listed day | weekly | 1,3,5 | | no | 1 | days | 2026-01-26T07:30 | 2026-01-26T07:30 | 2026-01-28T07:30
+weekly wraps to next week | weekly | 1 | | no | 1 | days | 2026-01-26T07:30 | 2026-01-26T07:31 | 2026-02-02T07:30
+weekly without days uses base weekday | weekly | | | no | 1 | days | 2026-01-28T07:30 | 2026-01-28T08:00 | 2026-02-04T07:30
+monthly same day | monthly | | 15 | no | 1 | days | 2026-01-15T09:00 | 2026-01-15T09:00 | 2026-02-15T09:00
+monthly 31 clamps to february | monthly | | 31 | no | 1 | days | 2026-01-31T09:00 | 2026-01-31T09:05 | 2026-02-28T09:00
+monthly 31 recovers after february | monthly | | 31 | no | 1 | days | 2026-02-28T09:00 | 2026-02-28T09:05 | 2026-03-31T09:00
+monthly last day | monthly | | 10 | yes | 1 | days | 2026-01-31T09:00 | 2026-01-31T09:05 | 2026-02-28T09:00
+monthly crosses the year | monthly | | 5 | no | 1 | days | 2026-12-05T09:00 | 2026-12-05T09:05 | 2027-01-05T09:00
+yearly | yearly | | 12 | no | 1 | days | 2026-10-12T08:30 | 2026-10-12T08:30 | 2027-10-12T08:30
+yearly leap day clamps | yearly | | 29 | no | 1 | days | 2024-02-29T08:30 | 2024-03-01T00:00 | 2025-02-28T08:30
+yearly leap day recovers | yearly | | 29 | no | 1 | days | 2027-02-28T08:30 | 2027-02-28T08:30 | 2028-02-29T08:30
+every 6 hours | custom | | | no | 6 | hours | 2026-01-31T08:00 | 2026-01-31T10:00 | 2026-01-31T14:00
+every 6 hours at the exact moment | custom | | | no | 6 | hours | 2026-01-31T08:00 | 2026-01-31T14:00 | 2026-01-31T20:00
+every 2 days | custom | | | no | 2 | days | 2026-01-30T08:00 | 2026-01-31T10:00 | 2026-02-01T08:00
+every 2 days before the time | custom | | | no | 2 | days | 2026-01-30T08:00 | 2026-02-01T07:00 | 2026-02-01T08:00
+every 2 days after the time | custom | | | no | 2 | days | 2026-01-30T08:00 | 2026-02-01T08:00 | 2026-02-03T08:00
+interval not started yet | custom | | | no | 3 | days | 2026-03-01T08:00 | 2026-02-01T08:00 | 2026-03-01T08:00

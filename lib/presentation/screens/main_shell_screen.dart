@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -8,19 +10,18 @@ import '../../core/theme/app_colors.dart';
 import '../../domain/entities/reminder.dart';
 import '../../services/alarm_scheduler_service.dart';
 import '../../services/permission_guard_service.dart';
-import '../bloc/history/history_cubit.dart';
 import '../bloc/reminder/reminder_bloc.dart';
 import '../bloc/reminder/reminder_event.dart';
+import '../bloc/reminder/reminder_state.dart';
 import '../bloc/settings/settings_cubit.dart';
-import '../widgets/aurora_background.dart';
-import '../widgets/floating_glass_nav.dart';
+import 'activity_screen.dart';
 import 'calendar_screen.dart';
 import 'create_edit_reminder_sheet.dart';
 import 'full_screen_alarm_screen.dart';
 import 'home_dashboard_screen.dart';
 import 'settings_screen.dart';
-import 'templates_history_screen.dart';
 
+/// Tabs, plus everything that decides when the alarm page opens and closes.
 class MainShellScreen extends StatefulWidget {
   const MainShellScreen({super.key});
 
@@ -30,45 +31,44 @@ class MainShellScreen extends StatefulWidget {
 
 class _MainShellScreenState extends State<MainShellScreen>
     with WidgetsBindingObserver {
-  int _tabIndex = 0;
-  StreamSubscription<NotificationInteractionEvent>? _notifSub;
-  Timer? _foregroundWatchdog;
-  bool _isAlarmScreenOpen = false;
-  final Set<String> _triggeredKeys = {};
+  /// How long to leave a due alarm to Android before stepping in.
+  static final Duration _nativeGrace =
+      Platform.isAndroid ? const Duration(seconds: 8) : Duration.zero;
+
+  int _tab = 0;
+  StreamSubscription<AlarmEvent>? _alarmEvents;
+  Timer? _watchdog;
+  Route<void>? _alarmRoute;
+  String? _alarmRouteId;
+
+  /// Occurrences whose alarm page was already shown.
+  final Set<String> _shown = {};
+
+  String get _locale => context.read<SettingsCubit>().state.locale;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-
-    _notifSub = AlarmSchedulerService.instance.onInteraction
-        .listen(_handleNotificationEvent);
-
-    // Layer 1: Foreground Precision Watchdog (fires on the exact second while app is open)
-    _foregroundWatchdog = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => _checkDueReminders(),
-    );
+    final scheduler = AlarmSchedulerService.instance;
+    _alarmEvents = scheduler.events.listen(_onAlarmEvent);
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      // Automatically request notification permission on first launch so Heads-Up Popup
-      // banners and alarms work immediately without requiring the user to open Settings first.
+      final launchAlarm = scheduler.takePendingLaunchAlarm();
+      if (launchAlarm != null) unawaited(_onAlarmFired(launchAlarm));
+      if (!mounted) return;
+      context.read<ReminderBloc>().add(ResyncAllAlarms(locale: _locale));
+
+      // Normally the platform rings. This catches alarms it could not deliver,
+      // for example after a force stop.
+      _watchdog = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _checkOverdueAlarm(),
+      );
       try {
         await PermissionGuardService.instance.requestNotificationPermission();
-      } catch (_) {}
-
-      final pending =
-          AlarmSchedulerService.instance.consumePendingLaunchEvent();
-      if (pending != null) {
-        _handleNotificationEvent(pending);
-      } else {
-        _checkDueReminders();
-      }
-
-      // Ensure all active reminders in SQLite are registered in the Native Android Alarm Engine
-      if (mounted) {
-        final locale = context.read<SettingsCubit>().state.locale;
-        context.read<ReminderBloc>().add(ResyncAllAlarms(locale: locale));
+      } catch (e) {
+        debugPrint('Notification permission warning: $e');
       }
     });
   }
@@ -76,234 +76,191 @@ class _MainShellScreenState extends State<MainShellScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _notifSub?.cancel();
-    _foregroundWatchdog?.cancel();
+    _alarmEvents?.cancel();
+    _watchdog?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Reload from SQLite in case the user dismissed/snoozed an alarm on the native floating pill
+      // Alarms may have been answered natively while we were away.
       context.read<ReminderBloc>().add(const LoadReminders());
-      context.read<HistoryCubit>().loadHistory();
-      _checkDueReminders();
     }
   }
 
-  void _checkDueReminders() {
-    if (!mounted || _isAlarmScreenOpen) return;
-    final now = DateTime.now();
+  String _occurrenceKey(Reminder r) =>
+      '${r.id}@${r.triggerAt.millisecondsSinceEpoch}';
 
-    // Check 5-second test alarm first
-    final testAt = AlarmSchedulerService.instance.pendingTestAlarmAt;
-    if (testAt != null && !testAt.isAfter(now)) {
-      AlarmSchedulerService.instance.pendingTestAlarmAt = null;
-      _launchTestAlarm();
+  void _checkOverdueAlarm() {
+    if (!mounted || _alarmRoute != null) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
-
-    final reminderBloc = context.read<ReminderBloc>();
-    if (reminderBloc.state.isLoading) return;
-
-    // Catch due alarms (including recently missed within 12 hours after power-on)
-    final catchUpLimit = now.subtract(const Duration(hours: 12));
-    for (final r in reminderBloc.state.activeReminders) {
-      if (!r.scheduledAt.isAfter(now) && r.scheduledAt.isAfter(catchUpLimit)) {
-        final key = '${r.id}_${r.scheduledAt.millisecondsSinceEpoch}';
-        if (!_triggeredKeys.contains(key)) {
-          _triggeredKeys.add(key);
-          _openAlarmScreen(r);
-          return;
-        }
+    final now = DateTime.now();
+    final due = now.subtract(_nativeGrace);
+    final oldest = now.subtract(AppConstants.missedWindow);
+    for (final r in context.read<ReminderBloc>().state.activeReminders) {
+      if (r.triggerAt.isAfter(due)) return; // Sorted: nothing further is due.
+      if (r.triggerAt.isAfter(oldest) && !_shown.contains(_occurrenceKey(r))) {
+        _openAlarm(r);
+        return;
       }
     }
   }
 
-  void _launchTestAlarm({String? titleOverride}) {
-    if (!mounted || _isAlarmScreenOpen) return;
-    final settings = context.read<SettingsCubit>().state;
-    final s = AppStrings(settings.locale);
-    final now = DateTime.now();
-
-    final testReminder = Reminder(
-      id: AlarmSchedulerService.testAlarmId,
-      title: titleOverride ??
-          (s.isVi
-              ? 'Báo thức thử nghiệm (5 giây)'
-              : '5-Second Alarm Test'),
-      notes: s.isVi
-          ? 'Đánh thức màn hình khóa, chuông tăng dần và rung liên tục hoạt động thành công!'
-          : 'Lockscreen wake-up, escalating ringtone & continuous vibration verified!',
-      scheduledAt: now,
-      alertMode: AlertMode.strongAlarm,
-      dismissChallenge: DismissChallenge.slide,
-      alarmSoundId: AppConstants.systemDefaultRingtoneToken,
-      createdAt: now,
-      updatedAt: now,
-    );
-
-    _isAlarmScreenOpen = true;
-    Navigator.of(context)
-        .push(
-          MaterialPageRoute<void>(
-            fullscreenDialog: true,
-            builder: (_) => FullScreenAlarmScreen(
-              reminder: testReminder,
-              strings: s,
-              globalDefaultSoundId: settings.defaultAlarmSoundId,
-              onDismissed: () {},
-              onSnoozed: (_) {},
-            ),
-          ),
-        )
-        .whenComplete(() {
-      _isAlarmScreenOpen = false;
-    });
+  void _onAlarmEvent(AlarmEvent event) {
+    switch (event) {
+      case AlarmFired():
+        unawaited(_onAlarmFired(event));
+      case RemindersChanged(:final reminderId):
+        if (_alarmRouteId == reminderId) _closeAlarm();
+        if (mounted) context.read<ReminderBloc>().add(const LoadReminders());
+    }
   }
 
-  void _openAlarmScreen(Reminder target) {
-    if (!mounted || _isAlarmScreenOpen) return;
-    final reminderBloc = context.read<ReminderBloc>();
-    final settings = context.read<SettingsCubit>().state;
-    final s = AppStrings(settings.locale);
-
-    _isAlarmScreenOpen = true;
-    Navigator.of(context)
-        .push(
-          MaterialPageRoute<void>(
-            fullscreenDialog: true,
-            builder: (_) => FullScreenAlarmScreen(
-              reminder: target,
-              strings: s,
-              globalDefaultSoundId: settings.defaultAlarmSoundId,
-              onDismissed: () {
-                reminderBloc.add(CompleteReminder(target, locale: s.locale));
-                context.read<HistoryCubit>().loadHistory();
-              },
-              onSnoozed: (mins) {
-                reminderBloc.add(
-                  SnoozeReminder(target, minutes: mins, locale: s.locale),
-                );
-                context.read<HistoryCubit>().loadHistory();
-              },
-            ),
-          ),
-        )
-        .whenComplete(() {
-      _isAlarmScreenOpen = false;
-    });
-  }
-
-  void _handleNotificationEvent(NotificationInteractionEvent event) {
+  Future<void> _onAlarmFired(AlarmFired alarm) async {
+    if (!mounted) return;
+    final bloc = context.read<ReminderBloc>();
+    if (bloc.state.isLoading) {
+      await bloc.stream
+          .firstWhere((state) => !state.isLoading)
+          .timeout(const Duration(seconds: 5), onTimeout: () => bloc.state);
+    }
     if (!mounted) return;
 
-    if (event.reminderId == AlarmSchedulerService.testAlarmId) {
-      AlarmSchedulerService.instance.pendingTestAlarmAt = null;
-      _launchTestAlarm(titleOverride: event.titleOverride);
-      return;
-    }
+    // Never leave a ringing alarm without a page to stop it from.
+    final now = DateTime.now();
+    final reminder = bloc.state.byId(alarm.reminderId) ??
+        Reminder(
+          id: alarm.reminderId,
+          title: alarm.title,
+          notes: alarm.body,
+          scheduledAt: now,
+          createdAt: now,
+          updatedAt: now,
+        );
+    if (_alarmRouteId == reminder.id) return;
+    _closeAlarm();
+    _openAlarm(reminder);
+  }
 
-    final reminderBloc = context.read<ReminderBloc>();
+  void _openAlarm(Reminder r) {
+    _shown.add(_occurrenceKey(r));
+    final bloc = context.read<ReminderBloc>();
     final settings = context.read<SettingsCubit>().state;
-    final s = AppStrings(settings.locale);
+    final locale = settings.locale;
+    // Test alarms are not stored, so there is nothing to update.
+    final stored = bloc.state.byId(r.id) != null;
+    void apply(ReminderEvent event) {
+      if (stored) bloc.add(event);
+    }
 
-    Reminder? target;
-    for (final r in reminderBloc.state.reminders) {
-      if (r.id == event.reminderId) {
-        target = r;
-        break;
+    final route = MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => FullScreenAlarmScreen(
+        reminder: r,
+        strings: AppStrings(locale),
+        globalDefaultSoundId: settings.defaultAlarmSoundId,
+        onDismissed: () => apply(CompleteReminder(r, locale: locale)),
+        onSnoozed: (m) => apply(SnoozeReminder(r, minutes: m, locale: locale)),
+        onMissed: () => apply(MissReminder(r, locale: locale)),
+      ),
+    );
+    _alarmRoute = route;
+    _alarmRouteId = r.id;
+    Navigator.of(context).push(route).whenComplete(() {
+      if (_alarmRoute == route) {
+        _alarmRoute = null;
+        _alarmRouteId = null;
       }
-    }
+    });
+  }
 
-    // If reminders haven't finished loading on cold boot yet, retry shortly
-    if (target == null) {
-      if (reminderBloc.state.isLoading) {
-        Future.delayed(const Duration(milliseconds: 500), () {
-          if (mounted) _handleNotificationEvent(event);
-        });
-      }
-      return;
-    }
+  void _closeAlarm() {
+    final route = _alarmRoute;
+    if (route == null) return;
+    _alarmRoute = null;
+    _alarmRouteId = null;
+    if (route.isActive) Navigator.of(context).removeRoute(route);
+  }
 
-    if (event.actionId == AppConstants.actionComplete) {
-      reminderBloc.add(CompleteReminder(target, locale: s.locale));
-      context.read<HistoryCubit>().loadHistory();
-      return;
-    }
-
-    if (event.actionId == AppConstants.actionSnooze10) {
-      reminderBloc.add(
-        SnoozeReminder(
-          target,
-          minutes:
-              event.snoozeMinutesOverride ?? target.snoozeIntervalMinutes,
-          locale: s.locale,
-        ),
-      );
-      context.read<HistoryCubit>().loadHistory();
-      return;
-    }
-
-    final key = '${target.id}_${target.scheduledAt.millisecondsSinceEpoch}';
-    _triggeredKeys.add(key);
-    _openAlarmScreen(target);
+  void _select(int tab) {
+    HapticFeedback.selectionClick();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _tab = tab);
   }
 
   @override
   Widget build(BuildContext context) {
-    final settings = context.watch<SettingsCubit>().state;
-    final s = AppStrings(settings.locale);
+    final s = AppStrings(
+      context.select((SettingsCubit c) => c.state.locale),
+    );
+    final p = context.palette;
 
-    return Scaffold(
-      extendBody: true,
-      body: AuroraBackground(
-        isDark: settings.isDarkAurora,
-        child: IndexedStack(
-          index: _tabIndex,
+    return BlocListener<ReminderBloc, ReminderState>(
+      listenWhen: (previous, current) =>
+          current.error != null && previous.error != current.error,
+      listener: (context, _) => ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(s.saveFailed))),
+      child: Scaffold(
+        extendBody: true,
+        body: IndexedStack(
+          index: _tab,
           children: [
-            HomeDashboardScreen(
-              onOpenSettings: () => setState(() => _tabIndex = 3),
-            ),
+            HomeDashboardScreen(onOpenSettings: () => _select(3)),
             const CalendarScreen(),
-            const TemplatesHistoryScreen(),
+            const ActivityScreen(),
             const SettingsScreen(),
           ],
         ),
-      ),
-      floatingActionButton: _tabIndex < 3
-          ? Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: const LinearGradient(
-                  colors: [AppColors.auroraCyan, AppColors.auroraViolet],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.auroraCyan.withValues(alpha: 0.45),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: FloatingActionButton(
-                elevation: 0,
-                backgroundColor: Colors.transparent,
-                foregroundColor: Colors.white,
+        // The calendar has its own add button, tied to the selected day.
+        floatingActionButton: _tab == 1 || _tab == 3
+            ? null
+            : FloatingActionButton(
+                tooltip: s.addReminder,
                 onPressed: () {
                   HapticFeedback.selectionClick();
                   CreateEditReminderSheet.show(context);
                 },
-                child: const Icon(Icons.add_rounded, size: 30),
+                child: const Icon(Icons.add_rounded, size: 28),
               ),
-            )
-          : null,
-      bottomNavigationBar: FloatingGlassNav(
-        currentIndex: _tabIndex,
-        strings: s,
-        onTap: (i) => setState(() => _tabIndex = i),
+        bottomNavigationBar: ClipRect(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: p.surface.withValues(alpha: 0.86),
+                border: Border(top: BorderSide(color: p.outline)),
+              ),
+              child: NavigationBar(
+                selectedIndex: _tab,
+                onDestinationSelected: _select,
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.notifications_none_rounded),
+                    selectedIcon: const Icon(Icons.notifications_rounded),
+                    label: s.navHome,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.calendar_today_outlined),
+                    selectedIcon: const Icon(Icons.calendar_today_rounded),
+                    label: s.navCalendar,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.history_rounded),
+                    label: s.navActivity,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.settings_outlined),
+                    selectedIcon: const Icon(Icons.settings_rounded),
+                    label: s.navSettings,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

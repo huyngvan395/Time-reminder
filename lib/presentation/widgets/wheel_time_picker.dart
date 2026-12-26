@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 
-/// Smooth 24-hour wheel time picker with tabular digits & tactile haptic clicks.
+/// 24-hour wheel time picker.
 class WheelTimePicker extends StatefulWidget {
   final int initialHour;
   final int initialMinute;
@@ -21,135 +21,102 @@ class WheelTimePicker extends StatefulWidget {
 }
 
 class _WheelTimePickerState extends State<WheelTimePicker> {
-  late final FixedExtentScrollController _hourController;
-  late final FixedExtentScrollController _minuteController;
-  late int _hour;
-  late int _minute;
-
-  @override
-  void initState() {
-    super.initState();
-    _hour = widget.initialHour;
-    _minute = widget.initialMinute;
-    _hourController = FixedExtentScrollController(initialItem: _hour);
-    _minuteController = FixedExtentScrollController(initialItem: _minute);
-  }
+  late int _hour = widget.initialHour;
+  late int _minute = widget.initialMinute;
+  late final _hours = FixedExtentScrollController(initialItem: _hour);
+  late final _minutes = FixedExtentScrollController(initialItem: _minute);
 
   @override
   void dispose() {
-    _hourController.dispose();
-    _minuteController.dispose();
+    _hours.dispose();
+    _minutes.dispose();
     super.dispose();
+  }
+
+  Widget _wheel(
+    FixedExtentScrollController controller,
+    int count,
+    int value,
+    ValueChanged<int> onChanged,
+  ) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    void step(int by) => controller.animateToItem(
+          controller.selectedItem + by,
+          duration: const Duration(milliseconds: 150),
+          curve: Curves.easeOut,
+        );
+
+    return Semantics(
+      value: '$value',
+      increasedValue: '${(value + 1) % count}',
+      decreasedValue: '${(value - 1) % count}',
+      onIncrease: () => step(1),
+      onDecrease: () => step(-1),
+      excludeSemantics: true,
+      child: SizedBox(
+        width: 84,
+        child: ListWheelScrollView.useDelegate(
+          controller: controller,
+          itemExtent: 44,
+          diameterRatio: 1.6,
+          physics: const FixedExtentScrollPhysics(),
+          onSelectedItemChanged: (i) {
+            HapticFeedback.selectionClick();
+            onChanged(i % count);
+          },
+          childDelegate: ListWheelChildLoopingListDelegate(
+            children: [
+              for (var i = 0; i < count; i++)
+                Center(
+                  child: Text(
+                    i.toString().padLeft(2, '0'),
+                    textScaler: TextScaler.noScaling,
+                    style: AppTheme.tabularDigits(
+                      i == value
+                          ? text.headlineMedium!
+                          : text.titleLarge!.copyWith(
+                              color: p.textMuted,
+                              fontWeight: FontWeight.w500,
+                            ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final p = context.palette;
     return SizedBox(
-      height: 156,
+      height: 164,
       child: Stack(
         alignment: Alignment.center,
         children: [
           Container(
             height: 46,
-            margin: const EdgeInsets.symmetric(horizontal: 18),
+            margin: const EdgeInsets.symmetric(horizontal: 16),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              color: AppColors.auroraCyan.withValues(alpha: isDark ? 0.16 : 0.14),
-              border: Border.all(
-                color: AppColors.auroraCyan.withValues(alpha: 0.45),
-              ),
+              color: p.surfaceHigh,
+              borderRadius: BorderRadius.circular(AppRadius.control),
             ),
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              SizedBox(
-                width: 84,
-                child: ListWheelScrollView.useDelegate(
-                  controller: _hourController,
-                  itemExtent: 44,
-                  perspective: 0.004,
-                  diameterRatio: 1.5,
-                  physics: const FixedExtentScrollPhysics(),
-                  onSelectedItemChanged: (idx) {
-                    HapticFeedback.selectionClick();
-                    setState(() => _hour = idx % 24);
-                    widget.onChanged(_hour, _minute);
-                  },
-                  childDelegate: ListWheelChildLoopingListDelegate(
-                    children: List.generate(24, (i) {
-                      final active = i == _hour;
-                      return Center(
-                        child: Text(
-                          i.toString().padLeft(2, '0'),
-                          style: AppTheme.tabularDigits(
-                            TextStyle(
-                              fontSize: active ? 28 : 20,
-                              fontWeight:
-                                  active ? FontWeight.w800 : FontWeight.w500,
-                              color: active
-                                  ? (isDark
-                                      ? Colors.white
-                                      : AppColors.lightTextPrimary)
-                                  : (isDark
-                                      ? AppColors.darkTextMuted
-                                      : AppColors.lightTextMuted),
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-              ),
-              Text(
-                ':',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  color: isDark ? AppColors.auroraCyan : const Color(0xFF0284C7),
-                ),
-              ),
-              SizedBox(
-                width: 84,
-                child: ListWheelScrollView.useDelegate(
-                  controller: _minuteController,
-                  itemExtent: 44,
-                  perspective: 0.004,
-                  diameterRatio: 1.5,
-                  physics: const FixedExtentScrollPhysics(),
-                  onSelectedItemChanged: (idx) {
-                    HapticFeedback.selectionClick();
-                    setState(() => _minute = idx % 60);
-                    widget.onChanged(_hour, _minute);
-                  },
-                  childDelegate: ListWheelChildLoopingListDelegate(
-                    children: List.generate(60, (i) {
-                      final active = i == _minute;
-                      return Center(
-                        child: Text(
-                          i.toString().padLeft(2, '0'),
-                          style: AppTheme.tabularDigits(
-                            TextStyle(
-                              fontSize: active ? 28 : 20,
-                              fontWeight:
-                                  active ? FontWeight.w800 : FontWeight.w500,
-                              color: active
-                                  ? (isDark
-                                      ? Colors.white
-                                      : AppColors.lightTextPrimary)
-                                  : (isDark
-                                      ? AppColors.darkTextMuted
-                                      : AppColors.lightTextMuted),
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-              ),
+              _wheel(_hours, 24, _hour, (v) {
+                setState(() => _hour = v);
+                widget.onChanged(_hour, _minute);
+              }),
+              Text(':', style: Theme.of(context).textTheme.headlineMedium),
+              _wheel(_minutes, 60, _minute, (v) {
+                setState(() => _minute = v);
+                widget.onChanged(_hour, _minute);
+              }),
             ],
           ),
         ],

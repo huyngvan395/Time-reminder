@@ -1,317 +1,359 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../core/localization/app_strings.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_time_utils.dart';
 import '../../core/utils/recurrence_calculator.dart';
+import '../../domain/entities/checklist_item.dart';
 import '../../domain/entities/reminder.dart';
 import '../../domain/entities/reminder_category.dart';
-import 'glass_container.dart';
+import '../bloc/reminder/reminder_bloc.dart';
+import '../bloc/reminder/reminder_event.dart';
+import '../screens/create_edit_reminder_sheet.dart';
+import 'app_card.dart';
+import 'reminder_actions.dart';
 
-/// High-performance 60fps list item card (uses gradient glass WITHOUT per-item BackdropFilter).
-/// Supports swipe-right to Complete and swipe-left to Snooze.
+/// One reminder in a list. Swipe right to finish it, left to delete it.
 class ReminderCard extends StatelessWidget {
   final Reminder reminder;
   final ReminderCategory category;
   final AppStrings strings;
-  final VoidCallback onTap;
-  final ValueChanged<bool> onToggleActive;
-  final VoidCallback onComplete;
-  final VoidCallback onSnooze;
-  final ValueChanged<String>? onToggleChecklistItem;
+  final DateTime now;
+
+  /// The occurrence to show, when it is not the next one (calendar view).
+  final DateTime? occurrence;
+
+  /// Hides the day when the surrounding section already says it.
+  final bool showDay;
 
   const ReminderCard({
     super.key,
     required this.reminder,
     required this.category,
     required this.strings,
-    required this.onTap,
-    required this.onToggleActive,
-    required this.onComplete,
-    required this.onSnooze,
-    this.onToggleChecklistItem,
+    required this.now,
+    this.occurrence,
+    this.showDay = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final yearsCount = RecurrenceCalculator.computeAnniversaryCount(reminder);
-    final doneTasks = reminder.checklist.where((c) => c.isDone).length;
+    final s = strings;
+    final r = reminder;
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final overdue = r.isOverdue(now);
+    final dimmed = r.isCompleted || (!r.isActive && !overdue);
+    final at = occurrence ?? r.triggerAt;
+    final years = RecurrenceCalculator.computeAnniversaryCount(r, atDate: at);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+    final card = AppCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+      onTap: () => CreateEditReminderSheet.show(context, existing: r),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 68),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      DateTimeUtils.formatTime(at),
+                      style: AppTheme.tabularDigits(
+                        text.titleLarge!.copyWith(
+                          color: overdue
+                              ? p.danger
+                              : (dimmed ? p.textMuted : p.textPrimary),
+                        ),
+                      ),
+                    ),
+                    if (showDay)
+                      Text(
+                        DateTimeUtils.relativeDay(at, now, s),
+                        style: text.labelSmall,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            years == null ? r.title : '${r.title} ($years)',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleMedium!.copyWith(
+                              color: dimmed ? p.textMuted : null,
+                              decoration: r.isCompleted
+                                  ? TextDecoration.lineThrough
+                                  : null,
+                            ),
+                          ),
+                        ),
+                        if (r.isImportant)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: Icon(
+                              Icons.star_rounded,
+                              size: 18,
+                              color: p.warning,
+                              semanticLabel: s.importantFlag,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    _Meta(reminder: r, category: category, strings: s),
+                  ],
+                ),
+              ),
+              if (!r.isCompleted && !overdue)
+                Switch(
+                  value: r.isActive,
+                  onChanged: (on) {
+                    HapticFeedback.selectionClick();
+                    context
+                        .read<ReminderBloc>()
+                        .add(ToggleReminderActive(r, on, locale: s.locale));
+                  },
+                ),
+            ],
+          ),
+          if (r.checklist.isNotEmpty && !dimmed)
+            _Checklist(
+              items: r.checklist,
+              onToggle: (id) => context
+                  .read<ReminderBloc>()
+                  .add(ToggleChecklistItem(r, id)),
+            ),
+          if (overdue) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: () => ReminderActions.complete(context, r, s),
+                  icon: const Icon(Icons.check_rounded, size: 18),
+                  label: Text(s.complete),
+                ),
+                OutlinedButton(
+                  onPressed: () => ReminderActions.snooze(context, r, s),
+                  child: Text(s.remindAgainIn(r.snoozeIntervalMinutes)),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+
+    // Swipes are invisible to screen readers, so offer them as actions too.
+    return Semantics(
+      customSemanticsActions: {
+        if (!r.isCompleted)
+          CustomSemanticsAction(label: s.complete): () =>
+              ReminderActions.complete(context, r, s),
+        CustomSemanticsAction(label: s.delete): () =>
+            ReminderActions.delete(context, r, s),
+      },
       child: Dismissible(
-        key: ValueKey('dismiss_${reminder.id}'),
+        key: ValueKey('${r.id}_${occurrence?.millisecondsSinceEpoch}'),
+        direction: r.isCompleted
+            ? DismissDirection.endToStart
+            : DismissDirection.horizontal,
         confirmDismiss: (direction) async {
           HapticFeedback.mediumImpact();
           if (direction == DismissDirection.startToEnd) {
-            onComplete();
+            ReminderActions.complete(context, r, s);
           } else {
-            onSnooze();
+            ReminderActions.delete(context, r, s);
           }
-          return false;
+          return false; // The list updates once the change is stored.
         },
-        background: _SwipeBg(
+        background: _SwipeBackground(
+          color: p.success,
+          icon: Icons.check_rounded,
+          label: s.complete,
           alignment: Alignment.centerLeft,
-          color: AppColors.success,
-          icon: Icons.check_circle_rounded,
-          label: strings.swipeComplete,
         ),
-        secondaryBackground: _SwipeBg(
+        secondaryBackground: _SwipeBackground(
+          color: p.danger,
+          icon: Icons.delete_outline_rounded,
+          label: s.delete,
           alignment: Alignment.centerRight,
-          color: AppColors.auroraViolet,
-          icon: Icons.snooze_rounded,
-          label: strings.swipeSnooze,
         ),
-        child: Opacity(
-          opacity: reminder.isActive ? 1.0 : 0.55,
-          child: GlassContainer(
-            useBlur: false, // Crucial 60fps rule for scrolling ListView items!
-            borderRadius: 20,
-            accentTint: category.color,
-            padding: const EdgeInsets.all(16),
-            onTap: onTap,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        color: category.color.withValues(alpha: 0.18),
-                        border: Border.all(
-                          color: category.color.withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Icon(category.icon, color: category.color, size: 20),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  yearsCount != null
-                                      ? '${reminder.title} • $yearsCount ${strings.isVi ? 'tuổi/năm' : 'yrs'}'
-                                      : reminder.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleMedium
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                              if (reminder.isImportant)
-                                const Padding(
-                                  padding: EdgeInsets.only(left: 6),
-                                  child: Icon(
-                                    Icons.star_rounded,
-                                    color: AppColors.auroraAmber,
-                                    size: 18,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              Text(
-                                DateTimeUtils.formatTime(reminder.scheduledAt),
-                                style: AppTheme.tabularDigits(
-                                  TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                    color: isDark
-                                        ? AppColors.auroraCyan
-                                        : const Color(0xFF0284C7),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  DateTimeUtils.formatDate(
-                                    reminder.scheduledAt,
-                                    locale: strings.locale,
-                                  ),
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTheme.tabularDigits(
-                                    TextStyle(
-                                      fontSize: 12.5,
-                                      color: isDark
-                                          ? AppColors.darkTextSecondary
-                                          : AppColors.lightTextSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (reminder.recurrenceType !=
-                                  RecurrenceType.once) ...[
-                                const SizedBox(width: 8),
-                                Icon(
-                                  Icons.repeat_rounded,
-                                  size: 14,
-                                  color: isDark
-                                      ? AppColors.auroraViolet
-                                      : const Color(0xFF6366F1),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch.adaptive(
-                      value: reminder.isActive,
-                      activeTrackColor: category.color.withValues(alpha: 0.65),
-                      onChanged: (v) {
-                        HapticFeedback.selectionClick();
-                        onToggleActive(v);
-                      },
-                    ),
-                  ],
-                ),
-                if (reminder.notes.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    reminder.notes,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: isDark
-                              ? AppColors.darkTextSecondary
-                              : AppColors.lightTextSecondary,
-                        ),
-                  ),
-                ],
-                if (reminder.checklist.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      ...reminder.checklist.take(3).map(
-                            (item) => GestureDetector(
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                onToggleChecklistItem?.call(item.id);
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(10),
-                                  color: (item.isDone
-                                          ? AppColors.success
-                                          : Colors.white)
-                                      .withValues(alpha: isDark ? 0.10 : 0.50),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      item.isDone
-                                          ? Icons.check_box_rounded
-                                          : Icons.check_box_outline_blank_rounded,
-                                      size: 14,
-                                      color: item.isDone
-                                          ? AppColors.success
-                                          : (isDark
-                                              ? AppColors.darkTextSecondary
-                                              : AppColors.lightTextSecondary),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      item.title,
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        decoration: item.isDone
-                                            ? TextDecoration.lineThrough
-                                            : null,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                      if (reminder.checklist.length > 3)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(10),
-                            color: Colors.white.withValues(alpha: 0.08),
-                          ),
-                          child: Text(
-                            '$doneTasks/${reminder.checklist.length}',
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
+        child: card,
       ),
     );
   }
 }
 
-class _SwipeBg extends StatelessWidget {
-  final Alignment alignment;
+/// Category, repeat rule and snooze state on one wrapping line.
+class _Meta extends StatelessWidget {
+  final Reminder reminder;
+  final ReminderCategory category;
+  final AppStrings strings;
+
+  const _Meta({
+    required this.reminder,
+    required this.category,
+    required this.strings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final style = Theme.of(context).textTheme.bodySmall!;
+    final repeat = DateTimeUtils.recurrenceSummary(reminder, strings);
+
+    Widget item(IconData icon, String label, Color color) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+          ],
+        );
+
+    return Wrap(
+      spacing: 12,
+      runSpacing: 2,
+      children: [
+        item(
+          category.icon,
+          category.label(strings.locale),
+          p.legible(category.color),
+        ),
+        if (repeat.isNotEmpty) item(Icons.repeat_rounded, repeat, p.textMuted),
+        if (reminder.isSnoozed)
+          item(
+            Icons.snooze_rounded,
+            strings.snoozedTo(DateTimeUtils.formatTime(reminder.triggerAt)),
+            p.warning,
+          ),
+      ],
+    );
+  }
+}
+
+class _Checklist extends StatelessWidget {
+  static const _visible = 3;
+  final List<ChecklistItem> items;
+  final ValueChanged<String> onToggle;
+
+  const _Checklist({required this.items, required this.onToggle});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final hidden = items.length - _visible;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final item in items.take(_visible))
+            MergeSemantics(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onToggle(item.id);
+                },
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  child: Row(
+                    children: [
+                      IgnorePointer(
+                        child: SizedBox(
+                          width: 32,
+                          child: Checkbox(
+                            value: item.isDone,
+                            onChanged: (_) {},
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodyMedium!.copyWith(
+                            color: item.isDone ? p.textMuted : p.textPrimary,
+                            decoration: item.isDone
+                                ? TextDecoration.lineThrough
+                                : null,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (hidden > 0)
+            Padding(
+              padding: const EdgeInsets.only(left: 38, bottom: 2),
+              child: Text('+$hidden', style: text.labelSmall),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SwipeBackground extends StatelessWidget {
   final Color color;
   final IconData icon;
   final String label;
+  final Alignment alignment;
 
-  const _SwipeBg({
-    required this.alignment,
+  const _SwipeBackground({
     required this.color,
     required this.icon,
     required this.label,
+    required this.alignment,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
       alignment: alignment,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: color.withValues(alpha: 0.22),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
+        color: context.palette.tint(color),
+        borderRadius: BorderRadius.circular(AppRadius.card),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: color, size: 22),
+          Icon(icon, color: color),
           const SizedBox(width: 8),
           Text(
             label,
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              color: color,
-              fontWeight: FontWeight.w700,
-              fontSize: 13,
-            ),
+            style: Theme.of(context).textTheme.labelLarge!.copyWith(color: color),
           ),
         ],
       ),

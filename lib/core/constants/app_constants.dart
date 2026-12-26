@@ -6,33 +6,21 @@ class AppConstants {
 
   static const String appName = 'ChronoGlass';
   static const String dbName = 'chronoglass.db';
-  static const int dbVersion = 1;
+  static const int dbVersion = 2;
   static const String settingsBoxName = 'chronoglass_settings';
   static const String ringtonesBoxName = 'chronoglass_ringtones';
 
   static const String defaultRingtoneId = 'morning_marimba';
   static const String systemDefaultRingtoneToken = 'system_default';
 
-  // Notification channels
-  static const String standardChannelId = 'chronoglass_standard_channel';
-  static const String standardChannelName = 'ChronoGlass Reminders';
-  static const String standardChannelDesc =
-      'Standard heads-up reminder notifications with quick actions';
+  /// An unanswered alarm goes quiet after this long and is logged as missed.
+  /// Mirrors `AUTO_SILENCE_MS` in AlarmRingerController.kt.
+  static const Duration autoSilenceAfter = Duration(minutes: 10);
 
-  static const String strongAlarmChannelId = 'chronoglass_strong_alarm_channel';
-  static const String strongAlarmChannelName = 'ChronoGlass Strong Alarms';
-  static const String strongAlarmChannelDesc =
-      'High-priority full-screen lockscreen alarms with sound and vibration';
-
-  static const String preReminderChannelId = 'chronoglass_pre_reminder_channel';
-  static const String preReminderChannelName = 'ChronoGlass Pre-Reminders';
-  static const String preReminderChannelDesc =
-      'Early alerts before upcoming scheduled reminders';
-
-  // Notification action IDs
-  static const String actionComplete = 'action_complete';
-  static const String actionSnooze10 = 'action_snooze_10';
-  static const String actionDismiss = 'action_dismiss';
+  /// A due alarm that could not ring (device off, app force-stopped) still
+  /// rings when noticed within this window; later than that it counts as
+  /// missed. Mirrors `MISSED_WINDOW_MS` in AlarmReceiver.kt.
+  static const Duration missedWindow = Duration(hours: 12);
 
   // 6 Popular Built-in Polyphonic Alarm Ringtones (assets/sounds/)
   static const List<RingtoneItem> builtInRingtones = [
@@ -88,6 +76,9 @@ class AppConstants {
 
   // Snooze presets in minutes
   static const List<int> snoozePresets = [5, 10, 15, 30];
+
+  /// The native scheduler reserves this many pre-reminder slots per reminder.
+  static const int maxPreReminders = 8;
 
   // Pre-reminder presets in minutes
   static const List<int> preReminderPresets = [5, 15, 60, 1440];

@@ -88,6 +88,12 @@ class ReminderRepositoryImpl implements ReminderRepository {
   }
 
   @override
+  Future<void> deleteHistoryLog(String id) async {
+    final db = await _localDb.database;
+    await db.delete('history_logs', where: 'id = ?', whereArgs: [id]);
+  }
+
+  @override
   Future<void> clearHistoryLogs() async {
     final db = await _localDb.database;
     await db.delete('history_logs');

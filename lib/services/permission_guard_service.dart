@@ -31,13 +31,13 @@ class SystemReliabilityStatus {
       fullScreenIntentGranted &&
       batteryOptimizationIgnored;
 
-  int get readyCount => [
+  int get missingCount => [
         notificationsGranted,
         exactAlarmGranted,
         overlayGranted,
         fullScreenIntentGranted,
         batteryOptimizationIgnored,
-      ].where((e) => e).length;
+      ].where((granted) => !granted).length;
 
   bool get isAggressiveOem {
     final m = deviceManufacturer.toLowerCase();
@@ -127,9 +127,14 @@ class PermissionGuardService {
     );
   }
 
-  Future<void> requestNotificationPermission() async {
+  /// Asks for notification permission. Once the user has refused for good the
+  /// system no longer asks; [openSettingsIfDenied] then opens the settings
+  /// page, which should only happen in response to a tap.
+  Future<void> requestNotificationPermission({
+    bool openSettingsIfDenied = false,
+  }) async {
     final status = await Permission.notification.request();
-    if (status.isPermanentlyDenied) {
+    if (status.isPermanentlyDenied && openSettingsIfDenied) {
       await openAppSettings();
     }
   }

@@ -3,7 +3,7 @@
 
   # ChronoGlass — Ứng dụng Nhắc nhở Thời gian & Báo thức Thông minh
 
-  **Đặt lịch nhắc nhở theo ngày dương lịch chính xác, chọn hàng loạt nhiều ngày cùng lúc, lặp lại linh hoạt & báo thức toàn màn hình trên giao diện Glassmorphism 60FPS.**
+  **Đặt lịch nhắc nhở theo ngày dương lịch chính xác, chọn hàng loạt nhiều ngày cùng lúc, lặp lại linh hoạt & báo thức toàn màn hình, với giao diện gọn gàng, dễ đọc.**
 
   <p>
     <img src="https://github.com/huyngvan395/Time-reminder/actions/workflows/android-release.yml/badge.svg" alt="Build Status" />
@@ -26,7 +26,7 @@ Cài đặt trực tiếp bản phát hành chính thức mới nhất của **C
 - **Trang tổng hợp các bản phát hành:** [GitHub Releases](https://github.com/huyngvan395/Time-reminder/releases)
 <!-- RELEASE_INFO_END -->
 
-> **Lưu ý khi cài đặt APK trên Android:** Sau khi tải file `.apk`, mở file và cho phép *"Cài đặt ứng dụng từ nguồn này"*. Lần đầu mở ứng dụng, hãy kiểm tra mục **Trạng thái hệ thống & Quyền báo thức** trong Cài đặt để cấp quyền Báo thức chính xác và Bỏ qua tối ưu hóa pin (đặc biệt trên MIUI, ColorOS, OneUI).
+> **Lưu ý khi cài đặt APK trên Android:** Sau khi tải file `.apk`, mở file và cho phép *"Cài đặt ứng dụng từ nguồn này"*. Lần đầu mở ứng dụng, hãy mở **Cài đặt → Độ tin cậy của báo thức** và bật các quyền còn thiếu, nhất là Báo thức chính xác và Không giới hạn pin (đặc biệt trên MIUI, ColorOS, OneUI).
 
 ---
 
@@ -39,21 +39,21 @@ Cài đặt trực tiếp bản phát hành chính thức mới nhất của **C
 - **Nhắc trước (Pre-Reminders):** Cấu hình thông báo sớm trước 5 phút, 15 phút, 1 giờ, 1 ngày hoặc tùy chỉnh số phút.
 
 ### 🔔 Báo thức mạnh mẽ & Thử thách tắt báo thức
-- **Hai chế độ cảnh báo:**
-  - *Thông báo chuẩn:* Thông báo nổi kèm nút thao tác nhanh (`Hoàn thành`, `Báo lại`).
-  - *Báo thức mạnh mẽ:* Đánh thức màn hình khóa, hiển thị giao diện báo thức Glassmorphism toàn màn hình, đổ chuông lặp với âm lượng tăng dần và rung liên tục.
+- **Báo thức hiện đúng lúc, đúng chỗ:** Toàn màn hình khi máy đang khóa, thanh nổi có nút `Báo lại` / `Tắt` khi bạn đang dùng ứng dụng khác. Chuông lặp với âm lượng tăng dần và rung liên tục.
+- **Không reo vô tận:** Sau 10 phút không ai tắt, báo thức tự im, ghi là *Bỏ lỡ* và gửi thông báo.
 - **Thử thách tắt báo thức (Dismiss Challenges):** Trượt để tắt (*Slide to Dismiss*), Giữ 3 giây (*Hold 3s*), hoặc Giải phép tính nhanh (*Quick Math*) chống tắt nhầm khi buồn ngủ.
-- **Báo lại thông minh (Smart Snooze):** Tùy chỉnh chu kỳ báo lại (5p / 10p / 15p / 30p) và giới hạn số lần báo lại tối đa.
+- **Báo lại thông minh (Smart Snooze):** Tùy chỉnh chu kỳ báo lại (5p / 10p / 15p / 30p) và giới hạn số lần báo lại tối đa. Báo lại không làm lệch giờ của lịch lặp.
 
 ### 🎵 Trình quản lý Nhạc chuông tích hợp & Nhập từ máy
 - **6 giai điệu đa âm có sẵn:** *Ban mai Marimba*, *Chuông gió Cực Quang*, *Radar Kinh Điển*, *Bình minh Điện Tử*, *Đàn Hạc Thư Giãn*, và *Báo Thức Khẩn Cấp*.
 - **Nhập nhạc chuông từ thiết bị:** Hỗ trợ `.mp3`, `.m4a`, `.wav`, `.ogg`, `.aac`, tự động sao chép vào bộ nhớ riêng của ứng dụng để luôn phát ổn định kể cả sau khi khởi động lại máy.
 - **Nghe thử trực tiếp** ngay trong giao diện chọn nhạc chuông ở cả phần Cài đặt chung lẫn từng lịch nhắc riêng biệt.
 
-### 🎨 Giao diện Glassmorphism 60FPS & Tiện ích toàn diện
-- **Hai giao diện:** *Frosted Dark Aurora* (mặc định) và *Crystal Light*, tối ưu hiệu năng 60FPS bằng cách chỉ dùng `BackdropFilter` cho thẻ Hero, thanh điều hướng nổi, modal và màn hình báo thức.
+### 🎨 Giao diện hiện đại & Tiện ích toàn diện
+- **Sáng, Tối hoặc theo hệ thống:** Danh sách nhóm theo Quá giờ, Hôm nay, Ngày mai…; có tìm kiếm và bộ lọc.
+- **Thao tác nhanh:** Vuốt phải để hoàn thành, vuốt trái để xóa, luôn có nút *Hoàn tác*.
 - **Hỗ trợ đầy đủ:** Công việc con (Checklist), Danh mục & Thẻ màu tùy chỉnh, Mẫu tạo nhanh, Nhật ký hoạt động (Hoàn thành / Báo lại / Bỏ lỡ), Sao lưu & Khôi phục `.json`, Song ngữ **Tiếng Việt / English**.
-- **Độ tin cậy hệ thống:** Tự động đồng bộ lại toàn bộ báo thức sau khi khởi động lại máy (`BootRescheduleReceiver`), kèm thẻ kiểm tra quyền và hướng dẫn tắt giới hạn pin cho các hãng OEM.
+- **Độ tin cậy hệ thống:** Tự động đặt lại toàn bộ báo thức sau khi khởi động lại máy, đổi giờ hoặc cập nhật ứng dụng, kèm thẻ kiểm tra quyền và hướng dẫn tắt giới hạn pin cho các hãng OEM.
 
 ---
 
@@ -64,7 +64,7 @@ Cài đặt trực tiếp bản phát hành chính thức mới nhất của **C
 | **Framework** | Flutter 3.x (Dart 3+) — Clean Architecture (`domain`, `data`, `services`, `presentation`) |
 | **Quản lý trạng thái** | `flutter_bloc` + `equatable` |
 | **Lưu trữ Offline-First** | `sqflite` (đánh chỉ mục lịch nhắc & nhật ký) + `hive_flutter` (cài đặt & nhạc chuông) |
-| **Động cơ Báo thức** | `flutter_local_notifications` + `android_alarm_manager_plus` + `BootRescheduleReceiver` (Kotlin) |
+| **Động cơ Báo thức** | Kotlin gốc trên Android (`AlarmManager.setAlarmClock` + foreground service); `flutter_local_notifications` trên iOS |
 | **Âm thanh & Rung** | `audioplayers` + `vibration` + `wakelock_plus` |
 | **Hệ thống & Sao lưu** | `permission_handler`, `device_info_plus`, `file_picker`, `share_plus` |
 
@@ -83,6 +83,7 @@ flutter pub get
 # 3. Kiểm tra phân tích mã nguồn & chạy unit tests
 flutter analyze
 flutter test
+(cd android && ./gradlew :app:testDebugUnitTest -x compileFlutterBuildDebug)
 
 # 4. Chạy trên thiết bị / máy ảo Android
 flutter run

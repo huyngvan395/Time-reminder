@@ -20,9 +20,10 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
-import com.chronoglass.app.chronoglass.NativeAlarmScheduler.putExtrasFromPayload
+import com.chronoglass.app.chronoglass.NativeAlarmScheduler.putPayload
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,21 +32,44 @@ import java.util.Locale
 /**
  * In-process singleton that IMMEDIATELY executes when AlarmReceiver fires:
  * 1. Acquires CPU & Screen WakeLocks so the device wakes from Deep Doze / Lockscreen
- * 2. Posts a Custom Pill Heads-Up Popup + FullScreenIntent Notification (PRIORITY_MAX, CATEGORY_ALARM)
+ * 2. Posts the alarm notification; it pops up only when neither the pill nor the alarm page is shown
  * 3. Plays looping USAGE_ALARM ringtone via MediaPlayer (with volume ramp & silent-mode bypass) + Vibrator
  * 4. Smart UX Routing:
  *    - Screen OFF or LOCKED -> Wakes screen & launches FullScreenAlarmScreen over the lockscreen
  *    - Screen ON & UNLOCKED (user on Home Screen or in another app) -> Displays the sleek floating dark
- *      pill popup banner (AlarmOverlayManager + custom RemoteViews heads-up notification) with Snooze & Stop!
+ *      pill popup banner (AlarmOverlayManager, or the same pill as a heads-up notification) with Snooze & Stop!
  */
 object AlarmRingerController {
     private const val TAG = "ChronoGlassRinger"
     const val CHANNEL_ID = "chronoglass_alarm_pill_v4"
     const val NOTIFICATION_ID = 994411
 
+    const val DEFAULT_RINGTONE = "assets/sounds/morning_marimba.wav"
+
+    /** Same as `AppConstants.autoSilenceAfter` in Dart. */
+    private const val AUTO_SILENCE_MS = 10 * 60_000L
+
+    /** The alarm ringing right now. */
     @Volatile
-    var isRinging: Boolean = false
+    var current: NativeAlarmPayload? = null
         private set
+
+    val isRinging: Boolean get() = current != null
+
+    private var currentNotification: Notification? = null
+
+    private var appContext: Context? = null
+
+    /** Alarm volume to put back afterwards if it had to be raised from zero. */
+    private var volumeToRestore: Int? = null
+
+    private val autoSilenceRunnable = Runnable {
+        val context = appContext ?: return@Runnable
+        val payload = current ?: return@Runnable
+        Log.i(TAG, "No answer, silencing ${payload.id}")
+        stopRinging(context)
+        AlarmActionReceiver.handleMissed(context, payload)
+    }
 
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
@@ -71,6 +95,12 @@ object AlarmRingerController {
     @Synchronized
     fun startRinging(context: Context, payload: NativeAlarmPayload): Notification {
         val appCtx = context.applicationContext
+        appContext = appCtx
+        val previous = current
+        if (previous?.id == payload.id) {
+            // AlarmReceiver starts the ringing, then the service asks for the notification.
+            currentNotification?.let { return it }
+        }
         Log.i(TAG, "startRinging id=${payload.id}, title=${payload.title}")
 
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -89,38 +119,65 @@ object AlarmRingerController {
         }
 
         ensureNotificationChannel(appCtx)
-        val notification = buildPopupAlarmNotification(appCtx, payload)
+        val inApp = !isScreenOffOrLocked && MainActivity.isForeground
+        val showPill = !isScreenOffOrLocked && !inApp && AlarmOverlayManager.canDrawOverlays(appCtx)
+        // With the pill or the alarm page on screen, a heads-up popup would only cover it.
+        val notification =
+            buildPopupAlarmNotification(appCtx, payload, headsUp = !inApp && !showPill)
+        currentNotification = notification
+        postNotification(appCtx, notification)
 
-        // Always post Heads-Up Popup + FullScreenIntent Notification
-        try {
-            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, notification)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to post popup notification: ${e.message}", e)
-        }
-
-        if (!isRinging) {
-            isRinging = true
+        current = payload
+        if (previous?.id != payload.id) {
             startNativeAudio(appCtx, payload)
             startNativeVibration(appCtx)
+            mainHandler.removeCallbacks(autoSilenceRunnable)
+            mainHandler.postDelayed(autoSilenceRunnable, AUTO_SILENCE_MS)
+            // A second alarm takes over; the first one went unanswered.
+            if (previous != null) AlarmActionReceiver.handleMissed(appCtx, previous)
         }
 
         if (isScreenOffOrLocked) {
             // Screen is OFF or LOCKED: launch FullScreenAlarmScreen right over the lockscreen!
-            launchFullScreenActivity(appCtx, payload)
+            if (ReminderDbSync.isUserUnlocked(appCtx)) launchFullScreenActivity(appCtx, payload)
             MainActivity.deliverAlarmToFlutter(payload)
-        } else if (MainActivity.isForeground) {
+        } else if (inApp) {
             // User is currently inside ChronoGlass: show FullScreenAlarmScreen directly!
             MainActivity.deliverAlarmToFlutter(payload)
-        } else {
+        } else if (showPill) {
             // User is on Home Screen or using another app:
             // Show the sleek floating dark pill popup banner at the top of the screen (with Snooze & Stop)!
-            if (AlarmOverlayManager.canDrawOverlays(appCtx)) {
-                AlarmOverlayManager.show(appCtx, payload)
+            AlarmOverlayManager.show(appCtx, payload) {
+                if (current?.id == payload.id) {
+                    postNotification(
+                        appCtx,
+                        buildPopupAlarmNotification(appCtx, payload, headsUp = true)
+                    )
+                }
             }
         }
 
         return notification
+    }
+
+    /** The alarm page is on screen: take away the pill or popup that would cover it. */
+    @Synchronized
+    fun onAlarmPageShown(context: Context) {
+        val payload = current ?: return
+        val appCtx = context.applicationContext
+        AlarmOverlayManager.dismiss(appCtx)
+        val quiet = buildPopupAlarmNotification(appCtx, payload, headsUp = false)
+        currentNotification = quiet
+        postNotification(appCtx, quiet)
+    }
+
+    private fun postNotification(context: Context, notification: Notification) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to post popup notification: ${e.message}", e)
+        }
     }
 
     fun ensureNotificationChannel(context: Context) {
@@ -147,7 +204,11 @@ object AlarmRingerController {
         }
     }
 
-    fun buildPopupAlarmNotification(context: Context, payload: NativeAlarmPayload): Notification {
+    private fun buildPopupAlarmNotification(
+        context: Context,
+        payload: NativeAlarmPayload,
+        headsUp: Boolean
+    ): Notification {
         val reqCode = NativeAlarmScheduler.requestCodeFor(payload.id)
 
         val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
@@ -156,8 +217,7 @@ object AlarmRingerController {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
-            putExtrasFromPayload(payload)
-            putExtra(AlarmReceiver.EXTRA_IS_ALARM_LAUNCH, true)
+            putPayload(payload)
         }
 
         val fullScreenPendingIntent = PendingIntent.getActivity(
@@ -169,7 +229,7 @@ object AlarmRingerController {
 
         val dismissIntent = Intent(context, AlarmActionReceiver::class.java).apply {
             action = AlarmActionReceiver.ACTION_DISMISS
-            putExtrasFromPayload(payload)
+            putPayload(payload)
         }
         val dismissPending = PendingIntent.getBroadcast(
             context,
@@ -180,7 +240,7 @@ object AlarmRingerController {
 
         val snoozeIntent = Intent(context, AlarmActionReceiver::class.java).apply {
             action = AlarmActionReceiver.ACTION_SNOOZE
-            putExtrasFromPayload(payload)
+            putPayload(payload)
         }
         val snoozePending = PendingIntent.getBroadcast(
             context,
@@ -194,30 +254,45 @@ object AlarmRingerController {
         val displayTitle = payload.title.trim().ifEmpty { "Nhắc nhở" }
 
         // Custom dark pill RemoteViews showing the reminder title clearly without extra prefix
-        val customPillViews = RemoteViews(context.packageName, R.layout.overlay_alarm_pill).apply {
+        fun alarmViews(layout: Int) = RemoteViews(context.packageName, layout).apply {
             setTextViewText(R.id.alarm_pill_time, timeStr)
             setTextViewText(R.id.alarm_pill_subtitle, displayTitle)
             setOnClickPendingIntent(R.id.alarm_pill_root, fullScreenPendingIntent)
             setOnClickPendingIntent(R.id.alarm_pill_snooze, snoozePending)
-            setOnClickPendingIntent(R.id.alarm_pill_stop, dismissPending)
+            setOnClickPendingIntent(
+                R.id.alarm_pill_stop,
+                if (payload.canStopDirectly) dismissPending else fullScreenPendingIntent
+            )
+            setViewVisibility(
+                R.id.alarm_pill_snooze,
+                if (payload.canSnooze) View.VISIBLE else View.GONE
+            )
         }
 
         val bodyText = if (payload.body.isNotBlank()) payload.body else displayTitle
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle(displayTitle)
             .setContentText(bodyText)
-            .setCustomContentView(customPillViews)
-            .setCustomHeadsUpContentView(customPillViews)
-            .setCustomBigContentView(customPillViews)
+            .setCustomContentView(alarmViews(R.layout.notification_alarm_compact))
+            .setCustomHeadsUpContentView(alarmViews(R.layout.overlay_alarm_pill))
+            .setCustomBigContentView(alarmViews(R.layout.overlay_alarm_pill))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(fullScreenPendingIntent)
-            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .apply {
+                // Flutter's storage is locked until the first unlock after a reboot; until then
+                // the alarm is answered from this notification.
+                if (!headsUp) {
+                    setSilent(true)
+                } else if (ReminderDbSync.isUserUnlocked(context)) {
+                    setFullScreenIntent(fullScreenPendingIntent, true)
+                }
+            }
             .build()
     }
 
@@ -230,7 +305,7 @@ object AlarmRingerController {
                     "ChronoGlass:RingerCpuWakeLock"
                 ).apply {
                     setReferenceCounted(false)
-                    acquire(3 * 60_000L)
+                    acquire(AUTO_SILENCE_MS + 60_000L)
                 }
             }
             if (screenWakeLock?.isHeld != true) {
@@ -259,6 +334,7 @@ object AlarmRingerController {
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             val curVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
             if (curVol == 0 && maxVol > 0) {
+                volumeToRestore = curVol
                 am.setStreamVolume(AudioManager.STREAM_ALARM, (maxVol * 0.7).toInt().coerceAtLeast(1), 0)
             }
         } catch (_: Exception) {
@@ -345,6 +421,16 @@ object AlarmRingerController {
         }
     }
 
+    private fun restoreAlarmVolume(context: Context) {
+        val volume = volumeToRestore ?: return
+        volumeToRestore = null
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.setStreamVolume(AudioManager.STREAM_ALARM, volume, 0)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun stopNativeAudio() {
         mainHandler.removeCallbacks(volumeRampRunnable)
         try {
@@ -402,8 +488,7 @@ object AlarmRingerController {
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
-                putExtrasFromPayload(payload)
-                putExtra(AlarmReceiver.EXTRA_IS_ALARM_LAUNCH, true)
+                putPayload(payload)
             }
             context.startActivity(activityIntent)
         } catch (e: Exception) {
@@ -414,8 +499,11 @@ object AlarmRingerController {
     @Synchronized
     fun stopRinging(context: Context) {
         val appCtx = context.applicationContext
-        isRinging = false
+        current = null
+        currentNotification = null
+        mainHandler.removeCallbacks(autoSilenceRunnable)
         stopNativeAudio()
+        restoreAlarmVolume(appCtx)
         stopNativeVibration()
         AlarmOverlayManager.dismiss(appCtx)
         AlarmStorageHelper.clearRingingAlarm(appCtx)

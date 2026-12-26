@@ -9,20 +9,15 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_time_utils.dart';
 import '../../domain/entities/reminder.dart';
 import '../../services/alarm_audio_service.dart';
-import '../widgets/aurora_background.dart';
-import '../widgets/glass_container.dart';
 
-/// Full-Screen Glassmorphic Lockscreen Alarm UI with:
-/// - Balanced vertical composition with concentric pulsing glow behind clock/card
-/// - Symmetrical full-width (64px tall) Snooze & Slide-to-Dismiss controls
-/// - Zero text clipping on compact 360dp screens
-/// - Looping escalating alarm audio (built-in or custom) + continuous vibration + wakelock
+/// The ringing alarm. Always dark, so it is easy on the eyes at night.
 class FullScreenAlarmScreen extends StatefulWidget {
   final Reminder reminder;
   final AppStrings strings;
   final String globalDefaultSoundId;
   final VoidCallback onDismissed;
   final ValueChanged<int> onSnoozed;
+  final VoidCallback onMissed;
 
   const FullScreenAlarmScreen({
     super.key,
@@ -31,376 +26,166 @@ class FullScreenAlarmScreen extends StatefulWidget {
     this.globalDefaultSoundId = AppConstants.defaultRingtoneId,
     required this.onDismissed,
     required this.onSnoozed,
+    required this.onMissed,
   });
 
   @override
   State<FullScreenAlarmScreen> createState() => _FullScreenAlarmScreenState();
 }
 
-class _FullScreenAlarmScreenState extends State<FullScreenAlarmScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulseController;
-  late Timer _clockTimer;
+class _FullScreenAlarmScreenState extends State<FullScreenAlarmScreen> {
+  late final Timer _clock;
+  late final Timer _autoSilence;
   DateTime _now = DateTime.now();
-
-  // Slide to dismiss state
-  double _slideProgress = 0.0;
-
-  // Hold 3s state
-  Timer? _holdTimer;
-  double _holdProgress = 0.0;
-
-  // Quick Math state
-  late int _mathA;
-  late int _mathB;
-  late bool _mathIsAdd;
-  final TextEditingController _mathController = TextEditingController();
-  bool _mathError = false;
+  bool _closing = false;
 
   @override
   void initState() {
     super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2000),
-    )..repeat(reverse: true);
-
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
-    });
-
-    final rng = Random();
-    _mathA = 12 + rng.nextInt(25);
-    _mathB = 7 + rng.nextInt(18);
-    _mathIsAdd = rng.nextBool();
-
+    _clock = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => setState(() => _now = DateTime.now()),
+    );
+    // Android times out its own alarms and closes this page; the extra seconds
+    // leave that to it, so this only acts when Flutter is doing the ringing.
+    _autoSilence = Timer(
+      AppConstants.autoSilenceAfter + const Duration(seconds: 15),
+      () => _close(widget.onMissed),
+    );
     AlarmAudioService.instance.startAlarm(
       soundId: widget.reminder.alarmSoundId,
       globalDefaultId: widget.globalDefaultSoundId,
-      escalateVolume: true,
-      vibrate: true,
     );
   }
 
   @override
   void dispose() {
-    _pulseController.dispose();
-    _clockTimer.cancel();
-    _holdTimer?.cancel();
-    _mathController.dispose();
-    AlarmAudioService.instance.stopAlarm();
+    _clock.cancel();
+    _autoSilence.cancel();
+    if (!_closing) AlarmAudioService.instance.stopAlarm();
     super.dispose();
   }
 
-  Future<void> _completeDismiss() async {
+  void _close(VoidCallback report) {
+    if (_closing) return;
+    _closing = true;
     HapticFeedback.heavyImpact();
-    await AlarmAudioService.instance.stopAlarm();
-    widget.onDismissed();
-    if (mounted) Navigator.of(context).pop();
+    // Not awaited: a stuck audio player must not swallow the user's answer.
+    unawaited(AlarmAudioService.instance.stopAlarm());
+    report();
+    Navigator.of(context).pop();
   }
 
-  Future<void> _triggerSnooze() async {
-    if (!widget.reminder.canSnooze) return;
-    HapticFeedback.mediumImpact();
-    await AlarmAudioService.instance.stopAlarm();
-    widget.onSnoozed(widget.reminder.snoozeIntervalMinutes);
-    if (mounted) Navigator.of(context).pop();
-  }
+  void _dismiss() => _close(widget.onDismissed);
 
-  void _startHold() {
-    _holdTimer?.cancel();
-    const tick = Duration(milliseconds: 50);
-    _holdTimer = Timer.periodic(tick, (t) {
-      if (!mounted) {
-        t.cancel();
-        return;
-      }
-      setState(() {
-        _holdProgress = (_holdProgress + 50 / 3000).clamp(0.0, 1.0);
-      });
-      if (_holdProgress >= 1.0) {
-        t.cancel();
-        _completeDismiss();
-      }
-    });
-  }
-
-  void _cancelHold() {
-    _holdTimer?.cancel();
-    if (mounted) {
-      setState(() => _holdProgress = 0.0);
-    }
-  }
-
-  void _verifyMath() {
-    final expected = _mathIsAdd ? _mathA + _mathB : (_mathA - _mathB).abs();
-    final input = int.tryParse(_mathController.text.trim());
-    if (input == expected) {
-      _completeDismiss();
-    } else {
-      HapticFeedback.vibrate();
-      setState(() => _mathError = true);
-    }
-  }
+  void _snooze() =>
+      _close(() => widget.onSnoozed(widget.reminder.snoozeIntervalMinutes));
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.strings;
-    final r = widget.reminder;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-
     return PopScope(
       canPop: false,
-      child: Scaffold(
-        backgroundColor: AppColors.darkBgStart,
-        resizeToAvoidBottomInset: false,
-        body: AuroraBackground(
-          isDark: true,
-          child: SafeArea(
-            child: Padding(
-              padding: EdgeInsets.only(bottom: bottomInset),
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Theme(
+          data: AppTheme.dark,
+          child: Builder(builder: _page),
+        ),
+      ),
+    );
+  }
+
+  Widget _page(BuildContext context) {
+    final s = widget.strings;
+    final r = widget.reminder;
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+
+    return Scaffold(
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
               child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const SizedBox(height: 16),
-                  // Top Status Badge
-                  AnimatedBuilder(
-                    animation: _pulseController,
-                    builder: (context, child) {
-                      final scale = 1.0 + (_pulseController.value * 0.08);
-                      return Transform.scale(scale: scale, child: child);
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(30),
-                        color: AppColors.auroraRose.withValues(alpha: 0.22),
-                        border: Border.all(
-                          color: AppColors.auroraRose.withValues(alpha: 0.65),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 48, bottom: 24),
+                    child: Column(
+                      children: [
+                        _ClockDial(now: _now, strings: s),
+                        const SizedBox(height: 36),
+                        Text(
+                          r.title,
+                          textAlign: TextAlign.center,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.headlineMedium,
                         ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.notifications_active_rounded,
-                            color: AppColors.auroraRose,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
+                        if (r.notes.isNotEmpty) ...[
+                          const SizedBox(height: 10),
                           Text(
-                            s.alarmRinging,
-                            maxLines: 1,
-                            softWrap: false,
-                            style: const TextStyle(
-                              color: AppColors.auroraRose,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.3,
-                              fontSize: 12,
-                            ),
+                            r.notes,
+                            textAlign: TextAlign.center,
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.bodyLarge!
+                                .copyWith(color: p.textSecondary),
                           ),
                         ],
-                      ),
+                      ],
                     ),
                   ),
-
-                  const Spacer(flex: 2),
-
-                  // Concentric Animated Pulse Glow behind Clock + Title Card
-                  Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      AnimatedBuilder(
-                        animation: _pulseController,
-                        builder: (context, _) {
-                          final v = _pulseController.value;
-                          return IgnorePointer(
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                Container(
-                                  width: 260 + v * 50,
-                                  height: 260 + v * 50,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    gradient: RadialGradient(
-                                      colors: [
-                                        AppColors.auroraRose
-                                            .withValues(alpha: 0.20 - v * 0.08),
-                                        AppColors.auroraViolet
-                                            .withValues(alpha: 0.08 - v * 0.04),
-                                        Colors.transparent,
-                                      ],
-                                      stops: const [0.0, 0.55, 1.0],
-                                    ),
-                                  ),
-                                ),
-                                Container(
-                                  width: 190 + v * 28,
-                                  height: 190 + v * 28,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: AppColors.auroraRose
-                                          .withValues(alpha: 0.16 - v * 0.10),
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                DateTimeUtils.formatTime(_now),
-                                maxLines: 1,
-                                softWrap: false,
-                                style: AppTheme.tabularDigits(
-                                  const TextStyle(
-                                    fontSize: 74,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
-                                    height: 1.0,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              DateTimeUtils.formatDate(_now, locale: s.locale),
-                              maxLines: 1,
-                              softWrap: false,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                color: AppColors.darkTextSecondary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 26),
-                            SizedBox(
-                              width: double.infinity,
-                              child: GlassContainer(
-                                useBlur: true,
-                                blurSigma: 16,
-                                borderRadius: 24,
-                                accentTint: AppColors.auroraRose,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 22,
-                                  vertical: 20,
-                                ),
-                                child: Column(
-                                  children: [
-                                    Text(
-                                      r.title,
-                                      textAlign: TextAlign.center,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 21,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                        height: 1.25,
-                                      ),
-                                    ),
-                                    if (r.notes.isNotEmpty) ...[
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        r.notes,
-                                        textAlign: TextAlign.center,
-                                        maxLines: 3,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 13.5,
-                                          color: AppColors.darkTextSecondary,
-                                          height: 1.35,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  const Spacer(flex: 3),
-
-                  // Symmetrical Full-Width Bottom Action Controls
                   Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
-                      vertical: 24,
-                    ),
+                    padding: const EdgeInsets.only(bottom: 24),
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
                         if (r.canSnooze)
                           SizedBox(
                             width: double.infinity,
                             height: 64,
-                            child: GlassContainer(
-                              useBlur: true,
-                              borderRadius: 32,
-                              accentTint: AppColors.auroraViolet,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 20),
-                              onTap: _triggerSnooze,
-                              child: Center(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.snooze_rounded,
-                                        color: AppColors.auroraViolet,
-                                        size: 22,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Text(
-                                        '${s.snoozeNow} ${r.snoozeIntervalMinutes} ${s.minutesShort} (${r.currentSnoozeCount}/${r.maxSnoozeCount})',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 15.5,
-                                        ),
-                                      ),
-                                    ],
+                            child: FilledButton.tonal(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.surfaceHigh,
+                                foregroundColor: p.textPrimary,
+                                shape: const StadiumBorder(),
+                              ),
+                              onPressed: _snooze,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(Icons.snooze_rounded),
+                                  const SizedBox(width: 10),
+                                  Flexible(
+                                    child: Text(
+                                      s.snoozeFor(r.snoozeIntervalMinutes),
+                                      style: text.titleMedium,
+                                    ),
                                   ),
-                                ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    s.snoozesLeft(
+                                      r.maxSnoozeCount - r.currentSnoozeCount,
+                                    ),
+                                    style: text.bodySmall,
+                                  ),
+                                ],
                               ),
                             ),
                           )
                         else
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              s.snoozeLimitReached,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: const TextStyle(
-                                color: AppColors.auroraAmber,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 16),
-                        _buildDismissChallenge(s, r.dismissChallenge),
+                          Text(s.snoozeLimitReached, style: text.bodyMedium),
+                        const SizedBox(height: 14),
+                        switch (r.dismissChallenge) {
+                          DismissChallenge.slide =>
+                            _SlideToStop(strings: s, onDone: _dismiss),
+                          DismissChallenge.hold3Sec =>
+                            _HoldToStop(strings: s, onDone: _dismiss),
+                          DismissChallenge.quickMath =>
+                            _MathToStop(strings: s, onDone: _dismiss),
+                        },
                       ],
                     ),
                   ),
@@ -412,242 +197,340 @@ class _FullScreenAlarmScreenState extends State<FullScreenAlarmScreen>
       ),
     );
   }
+}
 
-  Widget _buildDismissChallenge(AppStrings s, DismissChallenge challenge) {
-    switch (challenge) {
-      case DismissChallenge.slide:
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            const double thumbSize = 52;
-            const double trackPad = 6;
-            final double maxDrag =
-                (constraints.maxWidth - thumbSize - trackPad * 2)
-                    .clamp(1.0, double.infinity);
+/// The ring from the app icon, filling up with the seconds.
+class _ClockDial extends StatelessWidget {
+  final DateTime now;
+  final AppStrings strings;
 
-            return SizedBox(
-              width: double.infinity,
-              height: 64,
-              child: GlassContainer(
-                useBlur: true,
-                borderRadius: 32,
-                accentTint: AppColors.auroraCyan,
-                padding: EdgeInsets.zero,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    // Label with left padding 68px (clears 52px thumb) & right padding 20px
-                    Positioned.fill(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 68, right: 20),
-                        child: Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: AnimatedOpacity(
-                              duration: const Duration(milliseconds: 120),
-                              opacity: (1.0 - _slideProgress * 1.1)
-                                  .clamp(0.15, 1.0),
-                              child: Text(
-                                s.slideToDismiss,
-                                maxLines: 1,
-                                softWrap: false,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.90),
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 15,
-                                  letterSpacing: 0.2,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: trackPad + _slideProgress * maxDrag,
-                      top: trackPad,
-                      child: GestureDetector(
-                        onHorizontalDragUpdate: (details) {
-                          setState(() {
-                            _slideProgress = (_slideProgress +
-                                    details.delta.dx / maxDrag)
-                                .clamp(0.0, 1.0);
-                          });
-                        },
-                        onHorizontalDragEnd: (_) {
-                          if (_slideProgress > 0.80) {
-                            _completeDismiss();
-                          } else {
-                            setState(() => _slideProgress = 0.0);
-                          }
-                        },
-                        child: Container(
-                          width: thumbSize,
-                          height: thumbSize,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: const LinearGradient(
-                              colors: [
-                                AppColors.auroraCyan,
-                                AppColors.auroraViolet,
-                              ],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppColors.auroraCyan
-                                    .withValues(alpha: 0.45),
-                                blurRadius: 12,
-                              ),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.chevron_right_rounded,
-                            color: Colors.white,
-                            size: 30,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+  const _ClockDial({required this.now, required this.strings});
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return SizedBox.square(
+      dimension: 248,
+      child: CustomPaint(
+        painter: _DialPainter(
+          progress: (now.second + 1) / 60,
+          track: context.palette.surfaceHigh,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              children: [
+                Text(
+                  DateTimeUtils.formatTime(now),
+                  style: AppTheme.tabularDigits(
+                    text.displayMedium!.copyWith(fontSize: 64),
+                  ),
                 ),
-              ),
-            );
-          },
-        );
+                const SizedBox(height: 4),
+                Text(
+                  DateTimeUtils.formatLongDate(now, strings),
+                  style: text.bodyMedium,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
-      case DismissChallenge.hold3Sec:
-        return GestureDetector(
-          onLongPressStart: (_) => _startHold(),
-          onLongPressEnd: (_) => _cancelHold(),
-          onTapDown: (_) => _startHold(),
-          onTapUp: (_) => _cancelHold(),
-          onTapCancel: _cancelHold,
-          child: SizedBox(
-            width: double.infinity,
-            child: GlassContainer(
-              useBlur: true,
-              borderRadius: 24,
-              accentTint: AppColors.auroraRose,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+class _DialPainter extends CustomPainter {
+  static const _stroke = 10.0;
+  final double progress;
+  final Color track;
+
+  const _DialPainter({required this.progress, required this.track});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(_stroke / 2);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = _stroke
+      ..strokeCap = StrokeCap.round;
+    canvas.drawArc(rect, 0, 2 * pi, false, paint..color = track);
+    canvas.drawArc(
+      rect,
+      -pi / 2,
+      2 * pi * progress,
+      false,
+      paint
+        ..shader = const LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [AppColors.catWork, AppColors.catStudy],
+        ).createShader(rect),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DialPainter old) =>
+      old.progress != progress || old.track != track;
+}
+
+class _SlideToStop extends StatefulWidget {
+  final AppStrings strings;
+  final VoidCallback onDone;
+
+  const _SlideToStop({required this.strings, required this.onDone});
+
+  @override
+  State<_SlideToStop> createState() => _SlideToStopState();
+}
+
+class _SlideToStopState extends State<_SlideToStop> {
+  static const _height = 64.0;
+  static const _pad = 6.0;
+  static const _thumb = _height - _pad * 2;
+  double _progress = 0;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    return Semantics(
+      button: true,
+      label: widget.strings.stopAlarm,
+      onTap: widget.onDone,
+      excludeSemantics: true,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final travel = max(1.0, constraints.maxWidth - _height);
+          return GestureDetector(
+            onHorizontalDragStart: (_) => setState(() => _dragging = true),
+            onHorizontalDragUpdate: (d) => setState(
+              () => _progress = (_progress + d.delta.dx / travel).clamp(0, 1),
+            ),
+            onHorizontalDragEnd: (_) {
+              if (_progress > 0.8) {
+                widget.onDone();
+              } else {
+                setState(() {
+                  _dragging = false;
+                  _progress = 0;
+                });
+              }
+            },
+            child: Container(
+              width: double.infinity,
+              height: _height,
+              decoration: BoxDecoration(
+                color: p.accentSoft,
+                borderRadius: BorderRadius.circular(_height / 2),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
                 children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      s.holdToDismiss,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: _height),
+                    child: Opacity(
+                      opacity: 1 - _progress,
+                      child: Text(
+                        widget.strings.slideToDismiss,
+                        style: text.titleMedium,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: LinearProgressIndicator(
-                      value: _holdProgress,
-                      minHeight: 10,
-                      backgroundColor: Colors.white.withValues(alpha: 0.14),
-                      valueColor:
-                          const AlwaysStoppedAnimation(AppColors.auroraRose),
+                  AnimatedPositioned(
+                    duration: _dragging
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    left: _pad + _progress * travel,
+                    child: Container(
+                      width: _thumb,
+                      height: _thumb,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: p.accent,
+                      ),
+                      child: Icon(
+                        Icons.alarm_off_rounded,
+                        color: p.onAccent,
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-          ),
-        );
+          );
+        },
+      ),
+    );
+  }
+}
 
-      case DismissChallenge.quickMath:
-        final high = max(_mathA, _mathB);
-        final low = min(_mathA, _mathB);
-        final expr = _mathIsAdd ? '$_mathA + $_mathB = ?' : '$high - $low = ?';
-        return SizedBox(
-          width: double.infinity,
-          child: GlassContainer(
-            useBlur: true,
-            borderRadius: 24,
-            accentTint: AppColors.auroraAmber,
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    s.solveToDismiss,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: const TextStyle(
-                      color: AppColors.darkTextSecondary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+class _HoldToStop extends StatefulWidget {
+  final AppStrings strings;
+  final VoidCallback onDone;
+
+  const _HoldToStop({required this.strings, required this.onDone});
+
+  @override
+  State<_HoldToStop> createState() => _HoldToStopState();
+}
+
+class _HoldToStopState extends State<_HoldToStop>
+    with SingleTickerProviderStateMixin {
+  late final _hold = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 3),
+    reverseDuration: const Duration(milliseconds: 250),
+    animationBehavior: AnimationBehavior.preserve,
+  )..addStatusListener((status) {
+      if (status == AnimationStatus.completed) widget.onDone();
+    });
+
+  @override
+  void dispose() {
+    _hold.dispose();
+    super.dispose();
+  }
+
+  void _release() {
+    if (!_hold.isCompleted) _hold.reverse();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Semantics(
+      button: true,
+      label: widget.strings.stopAlarm,
+      onTap: widget.onDone,
+      excludeSemantics: true,
+      child: Listener(
+        onPointerDown: (_) {
+          HapticFeedback.selectionClick();
+          _hold.forward();
+        },
+        onPointerUp: (_) => _release(),
+        onPointerCancel: (_) => _release(),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(32),
+          child: SizedBox(
+            height: 64,
+            width: double.infinity,
+            child: AnimatedBuilder(
+              animation: _hold,
+              builder: (context, child) => Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned.fill(child: ColoredBox(color: p.surfaceHigh)),
+                  Positioned.fill(
+                    child: FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: _hold.value,
+                      child: ColoredBox(color: p.accentSoft),
                     ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  expr,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: AppTheme.tabularDigits(
-                    const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _mathController,
-                        keyboardType: TextInputType.number,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: '...',
-                          errorText: _mathError ? s.wrongAnswer : null,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.auroraCyan,
-                        foregroundColor: const Color(0xFF06131F),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 16,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-                      onPressed: _verifyMath,
-                      child: Text(
-                        s.confirmAnswer,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                  child!,
+                ],
+              ),
+              child: Text(
+                widget.strings.holdToDismiss,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
           ),
-        );
+        ),
+      ),
+    );
+  }
+}
+
+class _MathToStop extends StatefulWidget {
+  final AppStrings strings;
+  final VoidCallback onDone;
+
+  const _MathToStop({required this.strings, required this.onDone});
+
+  @override
+  State<_MathToStop> createState() => _MathToStopState();
+}
+
+class _MathToStopState extends State<_MathToStop> {
+  final _answer = TextEditingController();
+  late final int _a;
+  late final int _b;
+  late final bool _add;
+  bool _wrong = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final random = Random();
+    final x = 12 + random.nextInt(25);
+    final y = 7 + random.nextInt(18);
+    _a = max(x, y);
+    _b = min(x, y);
+    _add = random.nextBool();
+  }
+
+  @override
+  void dispose() {
+    _answer.dispose();
+    super.dispose();
+  }
+
+  void _check() {
+    if (int.tryParse(_answer.text.trim()) == (_add ? _a + _b : _a - _b)) {
+      widget.onDone();
+    } else {
+      HapticFeedback.vibrate();
+      _answer.clear();
+      setState(() => _wrong = true);
     }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    final text = Theme.of(context).textTheme;
+    return Column(
+      children: [
+        Text(s.solveToDismiss, style: text.bodyMedium),
+        const SizedBox(height: 8),
+        Text(
+          '$_a ${_add ? '+' : '−'} $_b',
+          style: AppTheme.tabularDigits(text.headlineMedium!),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _answer,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                textAlign: TextAlign.center,
+                style: text.titleLarge,
+                onSubmitted: (_) => _check(),
+                decoration:
+                    InputDecoration(errorText: _wrong ? s.wrongAnswer : null),
+              ),
+            ),
+            const SizedBox(width: 12),
+            SizedBox(
+              height: 54,
+              child: FilledButton(
+                onPressed: _check,
+                child: Text(s.confirmAnswer),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }

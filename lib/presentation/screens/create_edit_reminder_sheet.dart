@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -6,7 +5,9 @@ import 'package:uuid/uuid.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/localization/app_strings.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_time_utils.dart';
+import '../../core/utils/recurrence_calculator.dart';
 import '../../domain/entities/checklist_item.dart';
 import '../../domain/entities/reminder.dart';
 import '../../domain/entities/reminder_category.dart';
@@ -15,8 +16,9 @@ import '../../services/ringtone_service.dart';
 import '../bloc/reminder/reminder_bloc.dart';
 import '../bloc/reminder/reminder_event.dart';
 import '../bloc/settings/settings_cubit.dart';
-import '../widgets/glass_calendar_picker.dart';
-import '../widgets/glass_container.dart';
+import '../widgets/app_card.dart';
+import '../widgets/month_calendar.dart';
+import '../widgets/reminder_actions.dart';
 import '../widgets/ringtone_picker_sheet.dart';
 import '../widgets/wheel_time_picker.dart';
 
@@ -41,7 +43,7 @@ class CreateEditReminderSheet extends StatefulWidget {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      useSafeArea: true,
       builder: (_) => CreateEditReminderSheet(
         existing: existing,
         fromTemplate: fromTemplate,
@@ -55,35 +57,41 @@ class CreateEditReminderSheet extends StatefulWidget {
       _CreateEditReminderSheetState();
 }
 
+enum _Picker { none, date, time }
+
 class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
-  final _uuid = const Uuid();
-  late final TextEditingController _titleController;
-  late final TextEditingController _notesController;
-  final TextEditingController _subtaskController = TextEditingController();
-  final TextEditingController _originYearController = TextEditingController();
-  final TextEditingController _customIntervalController =
-      TextEditingController(text: '2');
-  final TextEditingController _customPreMinController = TextEditingController();
+  static const _uuid = Uuid();
+
+  final _titleController = TextEditingController();
+  final _notesController = TextEditingController();
+  final _subtaskController = TextEditingController();
+  final _originYearController = TextEditingController();
+  final _intervalController = TextEditingController(text: '1');
+  final _customPreController = TextEditingController();
 
   late DateTime _focusedMonth;
-  late Set<DateTime> _selectedDates;
-  bool _multiDateMode = false;
+  late Set<DateTime> _dates;
+  late DateTime _initialDate;
+  bool _multiDate = false;
+  _Picker _openPicker = _Picker.none;
   late int _hour;
   late int _minute;
-  late RecurrenceType _recurrenceType;
+  late RecurrenceType _recurrence;
   late Set<int> _weeklyDays;
-  bool _monthlyLastDay = false;
-  CustomIntervalUnit _customIntervalUnit = CustomIntervalUnit.days;
-  late Set<int> _preReminderMinutes;
+  late bool _monthlyLastDay;
+  late CustomIntervalUnit _intervalUnit;
+  late Set<int> _preReminders;
   late String _categoryId;
-  late DismissChallenge _dismissChallenge;
-  late int _snoozeIntervalMinutes;
-  late int _maxSnoozeCount;
-  late String _alarmSoundId;
-  late bool _isImportant;
+  late DismissChallenge _challenge;
+  late int _snoozeMinutes;
+  late int _maxSnooze;
+  late String _soundId;
+  late bool _important;
   late List<ChecklistItem> _checklist;
+  String? _titleError;
+  String? _timeError;
 
-  String? _validationError;
+  bool get _isNew => widget.existing == null;
 
   @override
   void initState() {
@@ -91,1124 +99,996 @@ class _CreateEditReminderSheetState extends State<CreateEditReminderSheet> {
     final settings = context.read<SettingsCubit>().state;
     final e = widget.existing;
     final t = widget.fromTemplate;
-    final now = DateTime.now();
-    final defaultDt =
-        widget.initialDate ?? now.add(const Duration(minutes: 30));
+    final start = _startTime(e, t);
 
-    _titleController = TextEditingController(
-      text: e?.title ?? (t?.title(settings.locale) ?? ''),
-    );
-    _notesController = TextEditingController(
-      text: e?.notes ?? (t?.notes(settings.locale) ?? ''),
-    );
+    _titleController.text = e?.title ?? t?.title(settings.locale) ?? '';
+    _notesController.text = e?.notes ?? t?.notes(settings.locale) ?? '';
+    _initialDate = DateTimeUtils.dateOnly(start);
+    _dates = {_initialDate};
+    _focusedMonth = DateTime(start.year, start.month);
+    _hour = start.hour;
+    _minute = start.minute;
 
-    final startDt = e?.scheduledAt ??
-        (t != null
-            ? DateTime(
-                defaultDt.year,
-                defaultDt.month,
-                defaultDt.day,
-                t.defaultHour,
-                t.defaultMinute,
-              )
-            : defaultDt);
-
-    _focusedMonth = DateTime(startDt.year, startDt.month, 1);
-    _selectedDates = {DateTimeUtils.dateOnly(startDt)};
-    _hour = startDt.hour;
-    _minute = startDt.minute;
-
-    _recurrenceType =
-        e?.recurrenceType ?? t?.recurrenceType ?? RecurrenceType.once;
+    _recurrence = e?.recurrenceType ?? t?.recurrenceType ?? RecurrenceType.once;
     _weeklyDays = (e?.weeklyDays.isNotEmpty ?? false)
         ? e!.weeklyDays.toSet()
-        : {startDt.weekday};
+        : {start.weekday};
     _monthlyLastDay = e?.monthlyLastDay ?? false;
-    if (e?.originYear != null) {
-      _originYearController.text = e!.originYear.toString();
-    }
-    if (e?.customIntervalValue != null) {
-      _customIntervalController.text = e!.customIntervalValue.toString();
-    }
-    _customIntervalUnit = e?.customIntervalUnit ?? CustomIntervalUnit.days;
-    _preReminderMinutes =
-        (e?.preReminderMinutes ?? t?.preReminderMinutes ?? const <int>[])
-            .toSet();
+    _originYearController.text = e?.originYear?.toString() ?? '';
+    _intervalController.text = '${e?.customIntervalValue ?? 1}';
+    _intervalUnit = e?.customIntervalUnit ?? CustomIntervalUnit.days;
+    _preReminders =
+        {...?(e?.preReminderMinutes ?? t?.preReminderMinutes)};
     _categoryId = e?.categoryId ?? t?.categoryId ?? 'personal';
-    _dismissChallenge =
+    _challenge =
         e?.dismissChallenge ?? t?.dismissChallenge ?? DismissChallenge.slide;
-    _snoozeIntervalMinutes =
-        e?.snoozeIntervalMinutes ?? settings.defaultSnoozeMinutes;
-    _maxSnoozeCount = e?.maxSnoozeCount ?? settings.defaultMaxSnooze;
-    _alarmSoundId =
-        e?.alarmSoundId ?? AppConstants.systemDefaultRingtoneToken;
-    _isImportant = e?.isImportant ?? t?.isImportant ?? false;
-    _checklist = List<ChecklistItem>.from(e?.checklist ?? const []);
+    _snoozeMinutes = e?.snoozeIntervalMinutes ?? settings.defaultSnoozeMinutes;
+    _maxSnooze = e?.maxSnoozeCount ?? settings.defaultMaxSnooze;
+    _soundId = e?.alarmSoundId ?? AppConstants.systemDefaultRingtoneToken;
+    _important = e?.isImportant ?? t?.isImportant ?? false;
+    _checklist = [...?e?.checklist];
+  }
+
+  DateTime _startTime(Reminder? e, ReminderTemplate? t) {
+    final now = DateTime.now();
+    // Half an hour from now, on a round five minutes.
+    final soon = now.add(const Duration(minutes: 30));
+    final rounded = DateTime(
+      soon.year, soon.month, soon.day, soon.hour, (soon.minute / 5).ceil() * 5,
+    );
+    if (e != null) {
+      return e.isCompleted || e.isOverdue(now) ? rounded : e.scheduledAt;
+    }
+    if (t != null) {
+      final at = DateTime(
+        now.year, now.month, now.day, t.defaultHour, t.defaultMinute,
+      );
+      return at.isAfter(now)
+          ? at
+          : DateTime(at.year, at.month, at.day + 1, at.hour, at.minute);
+    }
+    final day = widget.initialDate;
+    if (day == null || DateTimeUtils.isSameDay(day, now)) return rounded;
+    return DateTime(day.year, day.month, day.day, 9);
   }
 
   @override
   void dispose() {
-    _titleController.dispose();
-    _notesController.dispose();
-    _subtaskController.dispose();
-    _originYearController.dispose();
-    _customIntervalController.dispose();
-    _customPreMinController.dispose();
+    for (final c in [
+      _titleController,
+      _notesController,
+      _subtaskController,
+      _originYearController,
+      _intervalController,
+      _customPreController,
+    ]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  void _onDateTapped(DateTime day) {
-    final normalized = DateTimeUtils.dateOnly(day);
+  // --- Building the reminder ---
+
+  Reminder _draft(DateTime date, DateTime now) {
+    final e = widget.existing;
+    final picked = DateTime(date.year, date.month, date.day, _hour, _minute);
+    final draft = Reminder(
+      id: e?.id ?? _uuid.v4(),
+      batchGroupId: e?.batchGroupId,
+      title: _titleController.text.trim(),
+      notes: _notesController.text.trim(),
+      scheduledAt: picked,
+      recurrenceType: _recurrence,
+      weeklyDays: _weeklyDays.toList()..sort(),
+      // If the day was not touched keep the intended one: a reminder for the
+      // 31st may currently sit on Feb 28.
+      monthlyDay: date == _initialDate ? (e?.monthlyDay ?? date.day) : date.day,
+      monthlyLastDay: _monthlyLastDay,
+      originYear: int.tryParse(_originYearController.text.trim()),
+      customIntervalValue:
+          (int.tryParse(_intervalController.text.trim()) ?? 1).clamp(1, 3650),
+      customIntervalUnit: _intervalUnit,
+      preReminderMinutes: _preReminders.toList()..sort(),
+      categoryId: _categoryId,
+      dismissChallenge: _challenge,
+      snoozeIntervalMinutes: _snoozeMinutes,
+      maxSnoozeCount: _maxSnooze,
+      alarmSoundId: _soundId,
+      isImportant: _important,
+      isActive: e == null || e.isCompleted || e.isOverdue(now) || e.isActive,
+      checklist: _checklist,
+      createdAt: e?.createdAt ?? now,
+      updatedAt: now,
+    );
+    return draft.copyWith(
+      scheduledAt: RecurrenceCalculator.firstOccurrence(draft, now: now),
+    );
+  }
+
+  void _save(AppStrings s) {
+    final now = DateTime.now();
+    final drafts = [for (final d in _dates.toList()..sort()) _draft(d, now)]
+        .where((r) => r.scheduledAt.isAfter(now))
+        .toList();
     setState(() {
-      if (_multiDateMode && widget.existing == null) {
-        if (_selectedDates.contains(normalized)) {
-          if (_selectedDates.length > 1) {
-            _selectedDates.remove(normalized);
-          }
-        } else {
-          _selectedDates.add(normalized);
-        }
-      } else {
-        _selectedDates = {normalized};
+      _titleError =
+          _titleController.text.trim().isEmpty ? s.titleRequiredError : null;
+      _timeError = drafts.isEmpty ? s.pastDateError : null;
+    });
+    if (_titleError != null || _timeError != null) {
+      HapticFeedback.vibrate();
+      return;
+    }
+
+    final bloc = context.read<ReminderBloc>();
+    if (drafts.length == 1) {
+      bloc.add(SaveReminder(drafts.single, locale: s.locale));
+    } else {
+      final batchId = _uuid.v4();
+      bloc.add(
+        SaveBatchReminders(
+          [
+            for (final r in drafts)
+              r.copyWith(
+                batchGroupId: batchId,
+                checklist: [
+                  for (final c in r.checklist) c.copyWith(id: _uuid.v4()),
+                ],
+              ),
+          ],
+          locale: s.locale,
+        ),
+      );
+    }
+    HapticFeedback.mediumImpact();
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _delete(AppStrings s) async {
+    final e = widget.existing!;
+    final bloc = context.read<ReminderBloc>();
+    final siblings = bloc.state.batchSize(e.batchGroupId);
+    var wholeBatch = false;
+    if (siblings > 1) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text(s.deleteBatchTitle),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.deleteOne),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(
+                s.deleteBatch(siblings),
+                style: TextStyle(color: ctx.palette.danger),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      wholeBatch = choice;
+    }
+    if (wholeBatch) {
+      bloc.add(DeleteReminderBatch(e.batchGroupId!));
+    } else {
+      ReminderActions.delete(context, e, s);
+    }
+    Navigator.of(context).pop();
+  }
+
+  // --- Field changes ---
+
+  void _togglePicker(_Picker picker) {
+    FocusScope.of(context).unfocus();
+    setState(() => _openPicker = _openPicker == picker ? _Picker.none : picker);
+  }
+
+  void _onDateSelected(DateTime day) {
+    setState(() {
+      _timeError = null;
+      if (!_multiDate) {
+        _dates = {day};
+      } else if (!_dates.remove(day)) {
+        _dates.add(day);
+      } else if (_dates.isEmpty) {
+        _dates.add(day);
       }
-      _validationError = null;
+    });
+  }
+
+  void _setRecurrence(RecurrenceType type) {
+    setState(() {
+      _recurrence = type;
+      _timeError = null;
+      if (type != RecurrenceType.once) {
+        _multiDate = false;
+        _dates = {(_dates.toList()..sort()).first};
+      }
     });
   }
 
   void _addSubtask() {
-    final text = _subtaskController.text.trim();
-    if (text.isEmpty) return;
+    final title = _subtaskController.text.trim();
+    if (title.isEmpty) return;
     setState(() {
-      _checklist.add(ChecklistItem(id: _uuid.v4(), title: text));
+      _checklist.add(ChecklistItem(id: _uuid.v4(), title: title));
       _subtaskController.clear();
     });
   }
 
-  Future<void> _openRingtonePicker(AppStrings s, String globalDefaultId) async {
+  void _addCustomPreReminder() {
+    final minutes = int.tryParse(_customPreController.text.trim());
+    if (minutes == null || minutes <= 0) return;
+    setState(() {
+      if (_preReminders.length < AppConstants.maxPreReminders) {
+        _preReminders.add(minutes);
+      }
+      _customPreController.clear();
+    });
+  }
+
+  Future<void> _pickRingtone(AppStrings s, String globalDefaultId) async {
     final picked = await RingtonePickerSheet.show(
       context,
-      selectedSoundId: _alarmSoundId,
+      selectedSoundId: _soundId,
       globalDefaultId: globalDefaultId,
       strings: s,
       allowSystemDefault: true,
     );
-    if (picked != null && mounted) {
-      setState(() => _alarmSoundId = picked);
-    }
+    if (picked != null && mounted) setState(() => _soundId = picked);
   }
 
-  Future<void> _showAddCustomTagDialog(AppStrings s) async {
-    final nameCtrl = TextEditingController();
-    Color chosenColor = AppColors.auroraCyan;
-    final palette = [
-      AppColors.auroraCyan,
-      AppColors.auroraViolet,
-      AppColors.auroraRose,
-      AppColors.auroraEmerald,
-      AppColors.auroraAmber,
-      AppColors.catPersonal,
-    ];
-
-    final created = await showDialog<ReminderCategory>(
+  Future<void> _addTag(AppStrings s) async {
+    final tag = await showDialog<ReminderCategory>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(
-            s.addCustomTag,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: InputDecoration(
-                  hintText: s.isVi ? 'Tên thẻ màu...' : 'Tag name...',
-                ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: palette.map((c) {
-                  final sel = c.toARGB32() == chosenColor.toARGB32();
-                  return GestureDetector(
-                    onTap: () => setDialogState(() => chosenColor = c),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: c,
-                        border: sel
-                            ? Border.all(color: Colors.white, width: 3)
-                            : null,
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(s.cancel, maxLines: 1, softWrap: false),
-            ),
-            FilledButton(
-              onPressed: () {
-                final name = nameCtrl.text.trim();
-                if (name.isEmpty) return;
-                Navigator.pop(
-                  ctx,
-                  ReminderCategory(
-                    id: 'custom_${_uuid.v4().substring(0, 6)}',
-                    nameVi: name,
-                    nameEn: name,
-                    colorValue: chosenColor.toARGB32(),
-                    iconCodePoint: Icons.label_rounded.codePoint,
-                    isCustom: true,
-                  ),
-                );
-              },
-              child: Text(s.save, maxLines: 1, softWrap: false),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _NewTagDialog(strings: s),
     );
+    if (tag == null || !mounted) return;
+    await context.read<SettingsCubit>().addCustomCategory(tag);
+    if (mounted) setState(() => _categoryId = tag.id);
+  }
 
-    if (created != null && mounted) {
-      await context.read<SettingsCubit>().addCustomCategory(created);
-      setState(() => _categoryId = created.id);
+  Future<void> _removeTag(AppStrings s, ReminderCategory tag) async {
+    final ok = await confirmAction(
+      context,
+      title: s.deleteTagTitle(tag.label(s.locale)),
+      body: s.deleteTagBody,
+      confirmLabel: s.delete,
+      cancelLabel: s.cancel,
+    );
+    if (!ok || !mounted) return;
+    await context.read<SettingsCubit>().removeCustomCategory(tag.id);
+    if (mounted && _categoryId == tag.id) {
+      setState(() => _categoryId = 'personal');
     }
   }
 
-  void _save(AppStrings s) {
-    final title = _titleController.text.trim();
-    if (title.isEmpty) {
-      setState(() => _validationError = s.titleRequiredError);
-      return;
-    }
-
-    final now = DateTime.now();
-    final sortedDates = _selectedDates.toList()..sort();
-    final currentMinuteFloor =
-        DateTime(now.year, now.month, now.day, now.hour, now.minute);
-    final scheduledList = sortedDates.map((d) {
-      final candidate = DateTime(d.year, d.month, d.day, _hour, _minute);
-      // If user selects the current minute on today's date, schedule 3 seconds ahead so it fires immediately
-      if (candidate.isAtSameMomentAs(currentMinuteFloor)) {
-        return now.add(const Duration(seconds: 3));
-      }
-      return candidate;
-    }).toList();
-
-    if (scheduledList.every((dt) => !dt.isAfter(now))) {
-      setState(() => _validationError = s.pastDateError);
-      return;
-    }
-
-    final originYear = int.tryParse(_originYearController.text.trim());
-    final customIntervalVal =
-        int.tryParse(_customIntervalController.text.trim()) ?? 1;
-    final preList = _preReminderMinutes.toList()..sort();
-
-    if (widget.existing != null || scheduledList.length == 1) {
-      final dt = scheduledList.first;
-      final reminder = Reminder(
-        id: widget.existing?.id ?? _uuid.v4(),
-        batchGroupId: widget.existing?.batchGroupId,
-        title: title,
-        notes: _notesController.text.trim(),
-        scheduledAt: dt,
-        recurrenceType: _recurrenceType,
-        weeklyDays: _weeklyDays.toList()..sort(),
-        monthlyDay: dt.day,
-        monthlyLastDay: _monthlyLastDay,
-        originYear: originYear,
-        customIntervalValue: customIntervalVal,
-        customIntervalUnit: _customIntervalUnit,
-        preReminderMinutes: preList,
-        categoryId: _categoryId,
-        alertMode: AlertMode.strongAlarm,
-        dismissChallenge: _dismissChallenge,
-        snoozeIntervalMinutes: _snoozeIntervalMinutes,
-        maxSnoozeCount: _maxSnoozeCount,
-        currentSnoozeCount: widget.existing?.currentSnoozeCount ?? 0,
-        alarmSoundId: _alarmSoundId,
-        isImportant: _isImportant,
-        isActive: true,
-        isCompleted: false,
-        checklist: _checklist,
-        createdAt: widget.existing?.createdAt ?? now,
-        updatedAt: now,
-      );
-      context
-          .read<ReminderBloc>()
-          .add(SaveReminder(reminder, locale: s.locale));
-    } else {
-      final batchId = _uuid.v4();
-      final batch = scheduledList
-          .where((dt) => dt.isAfter(now))
-          .map(
-            (dt) => Reminder(
-              id: _uuid.v4(),
-              batchGroupId: batchId,
-              title: title,
-              notes: _notesController.text.trim(),
-              scheduledAt: dt,
-              recurrenceType: _recurrenceType,
-              weeklyDays: _weeklyDays.toList()..sort(),
-              monthlyDay: dt.day,
-              monthlyLastDay: _monthlyLastDay,
-              originYear: originYear,
-              customIntervalValue: customIntervalVal,
-              customIntervalUnit: _customIntervalUnit,
-              preReminderMinutes: preList,
-              categoryId: _categoryId,
-              alertMode: AlertMode.strongAlarm,
-              dismissChallenge: _dismissChallenge,
-              snoozeIntervalMinutes: _snoozeIntervalMinutes,
-              maxSnoozeCount: _maxSnoozeCount,
-              alarmSoundId: _alarmSoundId,
-              isImportant: _isImportant,
-              isActive: true,
-              isCompleted: false,
-              checklist: _checklist
-                  .map((c) => c.copyWith(id: _uuid.v4()))
-                  .toList(),
-              createdAt: now,
-              updatedAt: now,
-            ),
-          )
-          .toList();
-
-      context
-          .read<ReminderBloc>()
-          .add(SaveBatchReminders(batch, locale: s.locale));
-    }
-
-    HapticFeedback.mediumImpact();
-    Navigator.of(context).pop();
-  }
+  // --- UI ---
 
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsCubit>().state;
     final s = AppStrings(settings.locale);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final selectedRingtoneName = RingtoneService.instance.displayNameForId(
-      _alarmSoundId,
-      globalDefaultId: settings.defaultAlarmSoundId,
-      locale: s.locale,
-    );
+    final text = Theme.of(context).textTheme;
+    final p = context.palette;
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: bottomInset),
-        child: DraggableScrollableSheet(
-          initialChildSize: 0.92,
-          minChildSize: 0.6,
-          maxChildSize: 0.96,
-          builder: (context, scrollController) {
-            return ClipRRect(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(28)),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(28)),
-                    color: isDark
-                        ? const Color(0xEB0E1529)
-                        : const Color(0xF2F8FAFC),
-                    border: Border(
-                      top: BorderSide(color: AppColors.glassBorder(isDark)),
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: FractionallySizedBox(
+        heightFactor: 0.94,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _isNew ? s.newReminder : s.editReminder,
+                      style: text.titleLarge,
                     ),
                   ),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 10),
-                      Container(
-                        width: 44,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(4),
-                          color: Colors.white.withValues(alpha: 0.25),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 14, 16, 10),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                widget.existing == null
-                                    ? s.newReminder
-                                    : s.editReminder,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleLarge
-                                    ?.copyWith(fontWeight: FontWeight.w800),
-                              ),
-                            ),
-                            if (widget.existing != null)
-                              IconButton(
-                                onPressed: () {
-                                  context
-                                      .read<ReminderBloc>()
-                                      .add(DeleteReminder(widget.existing!));
-                                  Navigator.pop(context);
-                                },
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  color: AppColors.danger,
-                                ),
-                              ),
-                            IconButton(
-                              onPressed: () => Navigator.pop(context),
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_validationError != null)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                            margin: const EdgeInsets.only(bottom: 8),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(14),
-                              color: AppColors.danger.withValues(alpha: 0.16),
-                              border: Border.all(
-                                color: AppColors.danger.withValues(alpha: 0.5),
-                              ),
-                            ),
-                            child: Text(
-                              _validationError!,
-                              style: const TextStyle(
-                                color: AppColors.danger,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
+                  if (!_isNew)
+                    IconButton(
+                      tooltip: s.delete,
+                      onPressed: () => _delete(s),
+                      icon: Icon(Icons.delete_outline_rounded, color: p.danger),
+                    ),
+                  IconButton(
+                    tooltip: s.close,
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                children: [
+                  TextField(
+                    controller: _titleController,
+                    textCapitalization: TextCapitalization.sentences,
+                    textInputAction: TextInputAction.next,
+                    style: text.titleMedium,
+                    onChanged: (_) {
+                      if (_titleError != null) {
+                        setState(() => _titleError = null);
+                      }
+                    },
+                    decoration: InputDecoration(
+                      hintText: s.titleHint,
+                      errorText: _titleError,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _notesController,
+                    textCapitalization: TextCapitalization.sentences,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration: InputDecoration(hintText: s.notesHint),
+                  ),
+                  const SizedBox(height: 16),
+                  _whenCard(s, text, p),
+                  const SizedBox(height: 10),
+                  _whenPreview(s, text, p),
+                  const SizedBox(height: 14),
+                  SectionHeader(s.recurrenceLabel),
+                  _recurrenceFields(s, text, p),
+                  const SizedBox(height: 14),
+                  SectionHeader(s.preReminderLabel),
+                  _preReminderFields(s),
+                  const SizedBox(height: 14),
+                  SectionHeader(
+                    s.categoryLabel,
+                    trailing: TextButton.icon(
+                      onPressed: () => _addTag(s),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: Text(s.addCustomTag),
+                    ),
+                  ),
+                  _categoryChips(s, settings.allCategories, p),
+                  const SizedBox(height: 18),
+                  _optionsCard(s, settings.defaultAlarmSoundId, text, p),
+                ],
+              ),
+            ),
+            _saveBar(s, p),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _whenCard(AppStrings s, TextTheme text, AppPalette p) {
+    final now = DateTime.now();
+    final dateText = _dates.length > 1
+        ? s.datesSelected(_dates.length)
+        : DateTimeUtils.relativeDay(_dates.first, now, s);
+    final timeText =
+        '${_hour.toString().padLeft(2, '0')}:${_minute.toString().padLeft(2, '0')}';
+
+    Widget tile(_Picker picker, String label, String value) {
+      final open = _openPicker == picker;
+      return Expanded(
+        child: Semantics(
+          button: true,
+          expanded: open,
+          child: InkWell(
+            onTap: () => _togglePicker(picker),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(label, style: text.labelSmall),
+                        const SizedBox(height: 2),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            value,
+                            style: AppTheme.tabularDigits(
+                              text.titleLarge!.copyWith(
+                                color: open ? p.accent : null,
                               ),
                             ),
                           ),
                         ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    open
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    color: p.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return AppCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          IntrinsicHeight(
+            child: Row(
+              children: [
+                tile(_Picker.date, s.dateLabel, dateText),
+                const VerticalDivider(width: 1),
+                tile(_Picker.time, s.timeLabel, timeText),
+              ],
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: switch (_openPicker) {
+              _Picker.none => const SizedBox(width: double.infinity),
+              _Picker.date => Column(
+                  children: [
+                    const Divider(),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                      child: MonthCalendar(
+                        focused: _focusedMonth,
+                        selected: _dates,
+                        firstDay: DateTimeUtils.dateOnly(now),
+                        strings: s,
+                        onSelect: _onDateSelected,
+                        onFocusChanged: (m) =>
+                            setState(() => _focusedMonth = m),
+                      ),
+                    ),
+                    if (_isNew && _recurrence == RecurrenceType.once)
+                      SwitchListTile(
+                        title: Text(s.multiDateMode),
+                        value: _multiDate,
+                        onChanged: (on) => setState(() {
+                          _multiDate = on;
+                          if (!on) _dates = {(_dates.toList()..sort()).first};
+                        }),
+                      ),
+                  ],
+                ),
+              _Picker.time => Column(
+                  children: [
+                    const Divider(),
+                    WheelTimePicker(
+                      initialHour: _hour,
+                      initialMinute: _minute,
+                      onChanged: (h, m) => setState(() {
+                        _hour = h;
+                        _minute = m;
+                        _timeError = null;
+                      }),
+                    ),
+                  ],
+                ),
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _whenPreview(AppStrings s, TextTheme text, AppPalette p) {
+    return ClockBuilder(
+      builder: (context, now) {
+        final first = (_dates.toList()..sort())
+            .map((d) => _draft(d, now).scheduledAt)
+            .where((at) => at.isAfter(now))
+            .firstOrNull;
+        final error = _timeError ?? (first == null ? s.pastDateError : null);
+        return Row(
+          children: [
+            Icon(
+              error == null
+                  ? Icons.notifications_active_outlined
+                  : Icons.error_outline_rounded,
+              size: 18,
+              color: error == null ? p.accent : p.danger,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                error ??
+                    s.ringsIn(
+                      DateTimeUtils.formatDuration(first!.difference(now), s),
+                      DateTimeUtils.relativeDateTime(first, now, s),
+                    ),
+                style: text.bodySmall!.copyWith(
+                  color: error == null ? p.textSecondary : p.danger,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _chips<T>(
+    Iterable<T> values,
+    T selected,
+    String Function(T) label,
+    ValueChanged<T> onSelected,
+  ) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final v in values)
+          ChoiceChip(
+            label: Text(label(v)),
+            selected: v == selected,
+            onSelected: (_) {
+              HapticFeedback.selectionClick();
+              onSelected(v);
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _recurrenceFields(AppStrings s, TextTheme text, AppPalette p) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _chips(
+          RecurrenceType.values,
+          _recurrence,
+          (t) => switch (t) {
+            RecurrenceType.once => s.recOnce,
+            RecurrenceType.weekly => s.recWeekly,
+            RecurrenceType.monthly => s.recMonthly,
+            RecurrenceType.yearly => s.recYearly,
+            RecurrenceType.customInterval => s.recCustom,
+          },
+          _setRecurrence,
+        ),
+        if (_recurrence == RecurrenceType.weekly)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Row(
+              children: [
+                for (var day = 1; day <= 7; day++)
+                  Expanded(child: _weekdayButton(day, s, text, p)),
+              ],
+            ),
+          ),
+        if (_recurrence == RecurrenceType.monthly)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(s.lastDayOfMonth),
+            value: _monthlyLastDay,
+            onChanged: (v) => setState(() => _monthlyLastDay = v),
+          ),
+        if (_recurrence == RecurrenceType.yearly)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: TextField(
+              controller: _originYearController,
+              keyboardType: TextInputType.number,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(4),
+              ],
+              decoration: InputDecoration(
+                labelText: s.birthYearLabel,
+                hintText: '1998',
+              ),
+            ),
+          ),
+        if (_recurrence == RecurrenceType.customInterval)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Row(
+              children: [
+                Text(s.everyLabel, style: text.titleSmall),
+                const SizedBox(width: 12),
+                SizedBox(
+                  width: 76,
+                  child: TextField(
+                    controller: _intervalController,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(4),
+                    ],
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                _chips(
+                  CustomIntervalUnit.values,
+                  _intervalUnit,
+                  (u) => u == CustomIntervalUnit.days ? s.unitDays : s.unitHours,
+                  (u) => setState(() => _intervalUnit = u),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _weekdayButton(int day, AppStrings s, TextTheme text, AppPalette p) {
+    final on = _weeklyDays.contains(day);
+    return Semantics(
+      button: true,
+      selected: on,
+      label: s.weekdayLong[day - 1],
+      excludeSemantics: true,
+      child: InkResponse(
+        radius: 26,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() {
+            if (!on) {
+              _weeklyDays.add(day);
+            } else if (_weeklyDays.length > 1) {
+              _weeklyDays.remove(day);
+            }
+          });
+        },
+        child: Center(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            width: 42,
+            height: 42,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: on ? p.accent : p.surface,
+              border: Border.all(color: on ? p.accent : p.outline),
+            ),
+            child: Text(
+              s.weekdayShort[day - 1],
+              textScaler: MediaQuery.textScalerOf(context)
+                  .clamp(maxScaleFactor: 1.2),
+              style: text.labelMedium!.copyWith(
+                color: on ? p.onAccent : p.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _preReminderFields(AppStrings s) {
+    final options = {...AppConstants.preReminderPresets, ..._preReminders}
+        .toList()
+      ..sort();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final m in options)
+              FilterChip(
+                label: Text(DateTimeUtils.formatOffset(m, s)),
+                selected: _preReminders.contains(m),
+                onSelected: (on) {
+                  HapticFeedback.selectionClick();
+                  setState(
+                    () => on ? _preReminders.add(m) : _preReminders.remove(m),
+                  );
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _inlineAdd(
+          controller: _customPreController,
+          hint: s.customPreMin,
+          tooltip: s.add,
+          onAdd: _addCustomPreReminder,
+          number: true,
+        ),
+      ],
+    );
+  }
+
+  Widget _inlineAdd({
+    required TextEditingController controller,
+    required String hint,
+    required String tooltip,
+    required VoidCallback onAdd,
+    bool number = false,
+  }) {
+    return TextField(
+      controller: controller,
+      keyboardType: number ? TextInputType.number : TextInputType.text,
+      textCapitalization: TextCapitalization.sentences,
+      inputFormatters: [
+        if (number) ...[
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(5),
+        ],
+      ],
+      onSubmitted: (_) => onAdd(),
+      decoration: InputDecoration(
+        hintText: hint,
+        suffixIcon: IconButton(
+          tooltip: tooltip,
+          onPressed: onAdd,
+          icon: const Icon(Icons.add_rounded),
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryChips(
+    AppStrings s,
+    List<ReminderCategory> categories,
+    AppPalette p,
+  ) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final c in categories)
+          GestureDetector(
+            onLongPress: c.isCustom ? () => _removeTag(s, c) : null,
+            child: ChoiceChip(
+              avatar: Icon(c.icon, size: 18, color: p.legible(c.color)),
+              label: Text(c.label(s.locale)),
+              selected: c.id == _categoryId,
+              onSelected: (_) {
+                HapticFeedback.selectionClick();
+                setState(() => _categoryId = c.id);
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _optionsCard(
+    AppStrings s,
+    String globalSoundId,
+    TextTheme text,
+    AppPalette p,
+  ) {
+    return AppCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile(
+            secondary: Icon(Icons.star_rounded, color: p.warning),
+            title: Text(s.importantFlag),
+            value: _important,
+            onChanged: (v) => setState(() => _important = v),
+          ),
+          const Divider(),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              leading: const Icon(Icons.checklist_rounded),
+              title: Text(s.checklistLabel, style: text.titleSmall),
+              trailing: _checklist.isEmpty
+                  ? null
+                  : Text('${_checklist.length}', style: text.labelMedium),
+              initiallyExpanded: _checklist.isNotEmpty,
+              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              children: [
+                for (final item in _checklist)
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: item.isDone,
+                        onChanged: (v) => setState(() {
+                          _checklist[_checklist.indexOf(item)] =
+                              item.copyWith(isDone: v ?? false);
+                        }),
+                      ),
                       Expanded(
-                        child: ListView(
-                          controller: scrollController,
-                          padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
-                          children: [
-                            TextField(
-                              controller: _titleController,
-                              textCapitalization: TextCapitalization.sentences,
-                              decoration: InputDecoration(
-                                labelText: s.titleLabel,
-                                hintText: s.titleHint,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: _notesController,
-                              maxLines: 2,
-                              decoration: InputDecoration(
-                                labelText: s.notesLabel,
-                                hintText: s.notesHint,
-                              ),
-                            ),
-                            const SizedBox(height: 18),
-
-                            // Exact Date & Multi-Date Toggle
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    s.selectDate,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleSmall
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                ),
-                                if (widget.existing == null)
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        s.multiDateMode,
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        style: const TextStyle(fontSize: 12.5),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Switch.adaptive(
-                                        value: _multiDateMode,
-                                        activeTrackColor: AppColors.auroraCyan,
-                                        onChanged: (v) {
-                                          setState(() {
-                                            _multiDateMode = v;
-                                            if (!v &&
-                                                _selectedDates.length > 1) {
-                                              _selectedDates = {
-                                                _selectedDates.first
-                                              };
-                                            }
-                                          });
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                              ],
-                            ),
-                            if (_multiDateMode && widget.existing == null)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Text(
-                                  '${_selectedDates.length} ${s.selectedDatesCount} • ${s.multiDateHint}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.auroraCyan,
-                                  ),
-                                ),
-                              ),
-                            GlassCalendarPicker(
-                              focusedMonth: _focusedMonth,
-                              selectedDates: _selectedDates,
-                              multiSelect: _multiDateMode,
-                              strings: s,
-                              onDateTapped: _onDateTapped,
-                              onMonthChanged: (m) =>
-                                  setState(() => _focusedMonth = m),
-                            ),
-                            const SizedBox(height: 18),
-
-                            // Wheel Time Picker
-                            Text(
-                              s.selectTime,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            GlassContainer(
-                              useBlur: false,
-                              borderRadius: 20,
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: WheelTimePicker(
-                                initialHour: _hour,
-                                initialMinute: _minute,
-                                onChanged: (h, m) {
-                                  _hour = h;
-                                  _minute = m;
-                                },
-                              ),
-                            ),
-                            const SizedBox(height: 18),
-
-                            // Recurrence Rules
-                            Text(
-                              s.recurrenceLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                _RecChip(
-                                  label: s.recOnce,
-                                  selected:
-                                      _recurrenceType == RecurrenceType.once,
-                                  onTap: () => setState(() =>
-                                      _recurrenceType = RecurrenceType.once),
-                                ),
-                                _RecChip(
-                                  label: s.recWeekly,
-                                  selected:
-                                      _recurrenceType == RecurrenceType.weekly,
-                                  onTap: () => setState(() =>
-                                      _recurrenceType = RecurrenceType.weekly),
-                                ),
-                                _RecChip(
-                                  label: s.recMonthly,
-                                  selected:
-                                      _recurrenceType == RecurrenceType.monthly,
-                                  onTap: () => setState(() =>
-                                      _recurrenceType = RecurrenceType.monthly),
-                                ),
-                                _RecChip(
-                                  label: s.recYearly,
-                                  selected:
-                                      _recurrenceType == RecurrenceType.yearly,
-                                  onTap: () => setState(() =>
-                                      _recurrenceType = RecurrenceType.yearly),
-                                ),
-                                _RecChip(
-                                  label: s.recCustom,
-                                  selected: _recurrenceType ==
-                                      RecurrenceType.customInterval,
-                                  onTap: () => setState(() => _recurrenceType =
-                                      RecurrenceType.customInterval),
-                                ),
-                              ],
-                            ),
-                            if (_recurrenceType == RecurrenceType.weekly) ...[
-                              const SizedBox(height: 10),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: List.generate(7, (idx) {
-                                  final dayNum = idx + 1;
-                                  final active = _weeklyDays.contains(dayNum);
-                                  return GestureDetector(
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      setState(() {
-                                        if (active && _weeklyDays.length > 1) {
-                                          _weeklyDays.remove(dayNum);
-                                        } else {
-                                          _weeklyDays.add(dayNum);
-                                        }
-                                      });
-                                    },
-                                    child: Container(
-                                      width: 38,
-                                      height: 38,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: active
-                                            ? AppColors.auroraCyan
-                                            : Colors.white
-                                                .withValues(alpha: 0.08),
-                                      ),
-                                      child: Text(
-                                        s.weekdayShort[idx],
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          color: active
-                                              ? const Color(0xFF06131F)
-                                              : null,
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                }),
-                              ),
-                            ],
-                            if (_recurrenceType == RecurrenceType.monthly) ...[
-                              const SizedBox(height: 8),
-                              SwitchListTile.adaptive(
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(s.lastDayOfMonth),
-                                value: _monthlyLastDay,
-                                onChanged: (v) =>
-                                    setState(() => _monthlyLastDay = v),
-                              ),
-                            ],
-                            if (_recurrenceType == RecurrenceType.yearly) ...[
-                              const SizedBox(height: 10),
-                              TextField(
-                                controller: _originYearController,
-                                keyboardType: TextInputType.number,
-                                decoration: InputDecoration(
-                                  labelText: s.birthYearLabel,
-                                  hintText: '1998',
-                                ),
-                              ),
-                            ],
-                            if (_recurrenceType ==
-                                RecurrenceType.customInterval) ...[
-                              const SizedBox(height: 10),
-                              Wrap(
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  Text(
-                                    s.everyLabel,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
-                                  SizedBox(
-                                    width: 74,
-                                    child: TextField(
-                                      controller: _customIntervalController,
-                                      keyboardType: TextInputType.number,
-                                    ),
-                                  ),
-                                  ChoiceChip(
-                                    label: Text(
-                                      s.unitDays,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                    ),
-                                    selected: _customIntervalUnit ==
-                                        CustomIntervalUnit.days,
-                                    onSelected: (_) => setState(() =>
-                                        _customIntervalUnit =
-                                            CustomIntervalUnit.days),
-                                  ),
-                                  ChoiceChip(
-                                    label: Text(
-                                      s.unitHours,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                    ),
-                                    selected: _customIntervalUnit ==
-                                        CustomIntervalUnit.hours,
-                                    onSelected: (_) => setState(() =>
-                                        _customIntervalUnit =
-                                            CustomIntervalUnit.hours),
-                                  ),
-                                ],
-                              ),
-                            ],
-                            const SizedBox(height: 18),
-
-                            // Pre-Reminders (Nhắc trước)
-                            Text(
-                              s.preReminderLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: AppConstants.preReminderPresets
-                                  .map((mins) {
-                                final active =
-                                    _preReminderMinutes.contains(mins);
-                                return FilterChip(
-                                  label: Text(
-                                    DateTimeUtils.formatPreReminderOffset(
-                                        mins, s),
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
-                                  selected: active,
-                                  onSelected: (sel) {
-                                    HapticFeedback.selectionClick();
-                                    setState(() {
-                                      if (sel) {
-                                        _preReminderMinutes.add(mins);
-                                      } else {
-                                        _preReminderMinutes.remove(mins);
-                                      }
-                                    });
-                                  },
-                                );
-                              }).toList(),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _customPreMinController,
-                                    keyboardType: TextInputType.number,
-                                    decoration: InputDecoration(
-                                      hintText: s.customPreMin,
-                                      isDense: true,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                IconButton.filledTonal(
-                                  onPressed: () {
-                                    final v = int.tryParse(
-                                        _customPreMinController.text.trim());
-                                    if (v != null && v > 0) {
-                                      setState(() {
-                                        _preReminderMinutes.add(v);
-                                        _customPreMinController.clear();
-                                      });
-                                    }
-                                  },
-                                  icon: const Icon(Icons.add_rounded),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 18),
-
-                            // Categories & Color Tags
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    s.categoryLabel,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleSmall
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: () => _showAddCustomTagDialog(s),
-                                  child: Text(
-                                    s.addCustomTag,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: settings.allCategories.map((cat) {
-                                final sel = cat.id == _categoryId;
-                                return GestureDetector(
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _categoryId = cat.id);
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 8,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(14),
-                                      color: cat.color
-                                          .withValues(alpha: sel ? 0.28 : 0.10),
-                                      border: Border.all(
-                                        color: sel
-                                            ? cat.color
-                                            : cat.color.withValues(alpha: 0.25),
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(cat.icon,
-                                            size: 15, color: cat.color),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          cat.label(s.locale),
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: sel
-                                                ? FontWeight.w700
-                                                : FontWeight.w500,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                            // Ringtone Picker Tile
-                            const SizedBox(height: 18),
-                            Text(
-                              s.soundLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            GlassContainer(
-                              useBlur: false,
-                              borderRadius: 16,
-                              accentTint: AppColors.auroraCyan,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              ),
-                              onTap: () => _openRingtonePicker(
-                                s,
-                                settings.defaultAlarmSoundId,
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.music_note_rounded,
-                                    color: AppColors.auroraCyan,
-                                    size: 20,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      selectedRingtoneName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                  ),
-                                  const Icon(Icons.chevron_right_rounded),
-                                ],
-                              ),
-                            ),
-
-                            // Dismiss Challenge (always visible for Strong Alarm)
-                            const SizedBox(height: 16),
-                            Text(
-                              s.dismissChallengeLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                _RecChip(
-                                  label: s.challengeSlide,
-                                  selected: _dismissChallenge ==
-                                      DismissChallenge.slide,
-                                  onTap: () => setState(() =>
-                                      _dismissChallenge =
-                                          DismissChallenge.slide),
-                                ),
-                                _RecChip(
-                                  label: s.challengeHold,
-                                  selected: _dismissChallenge ==
-                                      DismissChallenge.hold3Sec,
-                                  onTap: () => setState(() =>
-                                      _dismissChallenge =
-                                          DismissChallenge.hold3Sec),
-                                ),
-                                _RecChip(
-                                  label: s.challengeMath,
-                                  selected: _dismissChallenge ==
-                                      DismissChallenge.quickMath,
-                                  onTap: () => setState(() =>
-                                      _dismissChallenge =
-                                          DismissChallenge.quickMath),
-                                ),
-                              ],
-                            ),
-
-                            const SizedBox(height: 14),
-                            Text(
-                              s.snoozeConfig,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: AppConstants.snoozePresets.map((m) {
-                                return ChoiceChip(
-                                  label: Text(
-                                    '$m ${s.minutesShort}',
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
-                                  selected: _snoozeIntervalMinutes == m,
-                                  onSelected: (_) => setState(
-                                      () => _snoozeIntervalMinutes = m),
-                                );
-                              }).toList(),
-                            ),
-                            const SizedBox(height: 6),
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    '${s.maxSnooze}: $_maxSnoozeCount',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                Expanded(
-                                  child: Slider(
-                                    value: _maxSnoozeCount.toDouble(),
-                                    min: 1,
-                                    max: 10,
-                                    divisions: 9,
-                                    onChanged: (v) => setState(
-                                        () => _maxSnoozeCount = v.round()),
-                                  ),
-                                ),
-                              ],
-                            ),
-
-                            SwitchListTile.adaptive(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(
-                                s.importantFlag,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              secondary: const Icon(
-                                Icons.star_rounded,
-                                color: AppColors.auroraAmber,
-                              ),
-                              value: _isImportant,
-                              onChanged: (v) =>
-                                  setState(() => _isImportant = v),
-                            ),
-                            const SizedBox(height: 12),
-
-                            // Sub-task Checklist
-                            Text(
-                              s.checklistLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _subtaskController,
-                                    onSubmitted: (_) => _addSubtask(),
-                                    decoration: InputDecoration(
-                                      hintText: s.addSubtaskHint,
-                                      isDense: true,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                IconButton.filledTonal(
-                                  onPressed: _addSubtask,
-                                  icon: const Icon(Icons.add_task_rounded),
-                                ),
-                              ],
-                            ),
-                            ..._checklist.map(
-                              (item) => ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Checkbox(
-                                  value: item.isDone,
-                                  onChanged: (v) {
-                                    setState(() {
-                                      final idx = _checklist.indexOf(item);
-                                      _checklist[idx] =
-                                          item.copyWith(isDone: v ?? false);
-                                    });
-                                  },
-                                ),
-                                title: Text(item.title),
-                                trailing: IconButton(
-                                  icon:
-                                      const Icon(Icons.close_rounded, size: 18),
-                                  onPressed: () =>
-                                      setState(() => _checklist.remove(item)),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 22),
-
-                            SizedBox(
-                              width: double.infinity,
-                              height: 54,
-                              child: FilledButton(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: AppColors.auroraCyan,
-                                  foregroundColor: const Color(0xFF06131F),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(18),
-                                  ),
-                                ),
-                                onPressed: () => _save(s),
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    _multiDateMode && _selectedDates.length > 1
-                                        ? '${s.save} (${_selectedDates.length})'
-                                        : s.save,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          item.title,
+                          style: text.bodyMedium!
+                              .copyWith(color: p.textPrimary),
                         ),
+                      ),
+                      IconButton(
+                        tooltip: s.delete,
+                        onPressed: () =>
+                            setState(() => _checklist.remove(item)),
+                        icon: const Icon(Icons.close_rounded, size: 18),
                       ),
                     ],
                   ),
+                _inlineAdd(
+                  controller: _subtaskController,
+                  hint: s.addSubtaskHint,
+                  tooltip: s.add,
+                  onAdd: _addSubtask,
                 ),
+              ],
+            ),
+          ),
+          const Divider(),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              leading: const Icon(Icons.tune_rounded),
+              title: Text(s.moreOptions, style: text.titleSmall),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(s.soundLabel),
+                  subtitle: Text(
+                    RingtoneService.instance.displayNameForId(
+                      _soundId,
+                      globalDefaultId: globalSoundId,
+                      locale: s.locale,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _pickRingtone(s, globalSoundId),
+                ),
+                SectionHeader(s.dismissChallengeLabel),
+                _chips(
+                  DismissChallenge.values,
+                  _challenge,
+                  (c) => switch (c) {
+                    DismissChallenge.slide => s.challengeSlide,
+                    DismissChallenge.hold3Sec => s.challengeHold,
+                    DismissChallenge.quickMath => s.challengeMath,
+                  },
+                  (c) => setState(() => _challenge = c),
+                ),
+                const SizedBox(height: 8),
+                SectionHeader(s.snoozeConfig),
+                _chips(
+                  AppConstants.snoozePresets,
+                  _snoozeMinutes,
+                  (m) => '$m ${s.minutesShort}',
+                  (m) => setState(() => _snoozeMinutes = m),
+                ),
+                const SizedBox(height: 8),
+                CountStepper(
+                  label: s.maxSnooze,
+                  value: _maxSnooze,
+                  min: 0,
+                  max: 10,
+                  onChanged: (v) => setState(() => _maxSnooze = v),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _saveBar(AppStrings s, AppPalette p) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.background,
+        border: Border(top: BorderSide(color: p.outline)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+          child: SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: FilledButton(
+              onPressed: () => _save(s),
+              child: Text(
+                _dates.length > 1 ? s.saveMany(_dates.length) : s.save,
               ),
-            );
-          },
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-class _RecChip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
+class _NewTagDialog extends StatefulWidget {
+  final AppStrings strings;
+  const _NewTagDialog({required this.strings});
 
-  const _RecChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
+  @override
+  State<_NewTagDialog> createState() => _NewTagDialogState();
+}
+
+class _NewTagDialogState extends State<_NewTagDialog> {
+  final _name = TextEditingController();
+  Color _color = AppColors.tagPalette.first;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _name.text.trim();
+    if (name.isEmpty) return;
+    Navigator.pop(
+      context,
+      ReminderCategory(
+        id: 'custom_${const Uuid().v4()}',
+        nameVi: name,
+        nameEn: name,
+        colorValue: _color.toARGB32(),
+        iconCodePoint: Icons.label_rounded.codePoint,
+        isCustom: true,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ChoiceChip(
-      label: Text(label, maxLines: 1, softWrap: false),
-      selected: selected,
-      onSelected: (_) {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
+    final s = widget.strings;
+    return AlertDialog(
+      title: Text(s.addCustomTag),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _name,
+            autofocus: true,
+            maxLength: 24,
+            textCapitalization: TextCapitalization.sentences,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(hintText: s.tagName, counterText: ''),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final c in AppColors.tagPalette)
+                IconButton(
+                  isSelected: c == _color,
+                  onPressed: () => setState(() => _color = c),
+                  icon: Icon(
+                    c == _color
+                        ? Icons.check_circle_rounded
+                        : Icons.circle_rounded,
+                    size: 30,
+                    color: c,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(s.cancel),
+        ),
+        FilledButton(onPressed: _submit, child: Text(s.save)),
+      ],
     );
   }
 }

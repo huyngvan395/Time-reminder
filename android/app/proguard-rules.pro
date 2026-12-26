@@ -18,9 +18,6 @@
 -keep class * implements com.google.gson.JsonSerializer
 -keep class * implements com.google.gson.JsonDeserializer
 
-# Keep android_alarm_manager_plus services & receivers
--keep class dev.fluttercommunity.plus.androidalarmmanager.** { *; }
-
 # Keep audioplayers, sqflite, vibration, wakelock_plus
 -keep class xyz.luan.audioplayers.** { *; }
 -keep class com.tekartik.sqflite.** { *; }

@@ -1,7 +1,6 @@
 package com.chronoglass.app.chronoglass
 
 import android.app.AlarmManager
-import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -24,16 +23,18 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableLockScreenAlarmMode(true)
-        extractAlarmIntent(intent, dispatchNow = false)
+        // Only an alarm may show the app over the lock screen
+        enableLockScreenAlarmMode(AlarmRingerController.isRinging)
+        ReminderDbSync.flushQueuedAnswers(this)
     }
 
     override fun onResume() {
         super.onResume()
         isForeground = true
-        // Hide the floating pill when user enters ChronoGlass directly
-        if (AlarmRingerController.isRinging) {
-            AlarmOverlayManager.dismiss(this)
+        // Swap the floating pill for the full-screen page when the user opens the app mid-alarm
+        AlarmRingerController.current?.let {
+            AlarmRingerController.onAlarmPageShown(this)
+            deliverAlarmToFlutter(it)
         }
     }
 
@@ -45,19 +46,11 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        enableLockScreenAlarmMode(true)
-        extractAlarmIntent(intent, dispatchNow = true)
+        if (AlarmRingerController.isRinging) enableLockScreenAlarmMode(true)
     }
 
-    private fun extractAlarmIntent(intent: Intent?, dispatchNow: Boolean) {
-        val payload = NativeAlarmScheduler.payloadFromIntent(intent) ?: return
-        val isAlarm = intent?.getBooleanExtra(AlarmReceiver.EXTRA_IS_ALARM_LAUNCH, false) == true
-        if (isAlarm || AlarmRingerController.isRinging) {
-            pendingPayload = payload
-            if (dispatchNow) {
-                deliverAlarmToFlutter(payload)
-            }
-        }
+    private fun stopRingingFor(id: String) {
+        if (AlarmRingerController.current?.id == id) AlarmRingerController.stopRinging(this)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -78,7 +71,7 @@ class MainActivity : FlutterActivity() {
                             ?: "assets/sounds/morning_marimba.wav"
                         val isAsset = call.argument<Boolean>("isAsset") ?: true
                         val dismissChallenge = call.argument<String>("dismissChallenge") ?: "slide"
-                        val snoozeMinutes = call.argument<Number>("snoozeMinutes")?.toInt() ?: 5
+                        val snoozeMinutes = call.argument<Number>("snoozeMinutes")?.toInt() ?: 10
 
                         if (id.isNotEmpty() && triggerAtMillis > 0L) {
                             val payload = NativeAlarmPayload(
@@ -89,9 +82,14 @@ class MainActivity : FlutterActivity() {
                                 ringtonePath = ringtonePath,
                                 isAsset = isAsset,
                                 dismissChallenge = dismissChallenge,
-                                snoozeMinutes = snoozeMinutes
+                                snoozeMinutes = snoozeMinutes,
+                                canSnooze = call.argument<Boolean>("canSnooze") ?: true,
+                                preReminders = call.argument<List<Int>>("preReminders")
+                                    ?: emptyList(),
+                                locale = call.argument<String>("locale") ?: "vi"
                             )
-                            NativeAlarmScheduler.schedule(this, payload, persist = true)
+                            stopRingingFor(id)
+                            NativeAlarmScheduler.schedule(this, payload)
                             result.success(true)
                         } else {
                             result.success(false)
@@ -101,11 +99,11 @@ class MainActivity : FlutterActivity() {
                         val id = call.argument<String>("id") ?: ""
                         if (id.isNotEmpty()) {
                             NativeAlarmScheduler.cancel(this, id)
+                            if (call.argument<Boolean>("stopRinging") == true) stopRingingFor(id)
                         }
                         result.success(true)
                     }
                     "stopRinging" -> {
-                        pendingPayload = null
                         AlarmRingerController.stopRinging(this)
                         result.success(true)
                     }
@@ -113,13 +111,7 @@ class MainActivity : FlutterActivity() {
                         result.success(AlarmRingerController.isRinging)
                     }
                     "getPendingAlarm" -> {
-                        val active = pendingPayload ?: AlarmStorageHelper.getRingingAlarm(this)
-                        pendingPayload = null
-                        if (active != null) {
-                            result.success(active.toMap())
-                        } else {
-                            result.success(null)
-                        }
+                        result.success(AlarmRingerController.current?.toMap())
                     }
                     "openAppSettings" -> {
                         openApplicationDetailsSettings()
@@ -147,15 +139,6 @@ class MainActivity : FlutterActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "getPendingAlarm" -> {
-                        val active = pendingPayload ?: AlarmStorageHelper.getRingingAlarm(this)
-                        pendingPayload = null
-                        if (active != null) {
-                            result.success(active.toMap())
-                        } else {
-                            result.success(null)
-                        }
-                    }
                     "openAppSettings" -> {
                         openApplicationDetailsSettings()
                         result.success(true)
@@ -334,10 +317,6 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(enabled)
             setTurnScreenOn(enabled)
-            if (enabled) {
-                val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-                keyguardManager.requestDismissKeyguard(this, null)
-            }
         }
         if (enabled) {
             @Suppress("DEPRECATION")
@@ -369,24 +348,20 @@ class MainActivity : FlutterActivity() {
         private val mainHandler = Handler(Looper.getMainLooper())
         private var nativeAlarmChannel: MethodChannel? = null
         private var systemChannel: MethodChannel? = null
-        private var pendingPayload: NativeAlarmPayload? = null
 
         @Volatile
         var isForeground: Boolean = false
 
         fun deliverAlarmToFlutter(payload: NativeAlarmPayload) {
-            pendingPayload = payload
             mainHandler.post {
                 nativeAlarmChannel?.invokeMethod("onAlarmFired", payload.toMap())
             }
         }
 
-        fun deliverNativeActionToFlutter(action: String, id: String, snoozeMinutes: Int) {
+        /** An alarm was answered or missed natively; the database already has the result. */
+        fun notifyRemindersChanged(id: String) {
             mainHandler.post {
-                nativeAlarmChannel?.invokeMethod(
-                    "onNativeAlarmAction",
-                    mapOf("action" to action, "id" to id, "snoozeMinutes" to snoozeMinutes)
-                )
+                nativeAlarmChannel?.invokeMethod("onRemindersChanged", mapOf("id" to id))
             }
         }
     }

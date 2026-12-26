@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:hive_flutter/hive_flutter.dart';
 import '../../core/constants/app_constants.dart';
 import '../../domain/entities/app_settings.dart';
@@ -20,7 +21,14 @@ class SettingsLocalSource {
   }
 
   AppSettings loadSettings() {
-    final isDark = _safeBox.get('isDarkAurora', defaultValue: true) as bool;
+    // Before v1.1 the theme was a dark/light flag; keep what the user had.
+    final legacyDark = _safeBox.get('isDarkAurora') as bool?;
+    final themeMode = ThemeMode.values.asNameMap()[_safeBox.get('themeMode')] ??
+        switch (legacyDark) {
+          true => ThemeMode.dark,
+          false => ThemeMode.light,
+          null => ThemeMode.system,
+        };
     final locale = _safeBox.get('locale', defaultValue: 'vi') as String;
     final snoozeMin = _safeBox.get('defaultSnoozeMinutes', defaultValue: 10) as int;
     final maxSnooze = _safeBox.get('defaultMaxSnooze', defaultValue: 3) as int;
@@ -28,8 +36,6 @@ class SettingsLocalSource {
       'defaultAlarmSoundId',
       defaultValue: AppConstants.defaultRingtoneId,
     ) as String;
-    final onboardDismissed =
-        _safeBox.get('onboardingReliabilityDismissed', defaultValue: false) as bool;
     final rawCustomCats =
         _safeBox.get('customCategoriesJson', defaultValue: '[]') as String;
 
@@ -38,24 +44,22 @@ class SettingsLocalSource {
         .toList();
 
     return AppSettings(
-      isDarkAurora: isDark,
+      themeMode: themeMode,
       locale: locale,
       defaultSnoozeMinutes: snoozeMin,
       defaultMaxSnooze: maxSnooze,
       defaultAlarmSoundId: soundId,
-      onboardingReliabilityDismissed: onboardDismissed,
       customCategories: customCategories,
     );
   }
 
   Future<void> saveSettings(AppSettings settings) async {
     await _safeBox.putAll({
-      'isDarkAurora': settings.isDarkAurora,
+      'themeMode': settings.themeMode.name,
       'locale': settings.locale,
       'defaultSnoozeMinutes': settings.defaultSnoozeMinutes,
       'defaultMaxSnooze': settings.defaultMaxSnooze,
       'defaultAlarmSoundId': settings.defaultAlarmSoundId,
-      'onboardingReliabilityDismissed': settings.onboardingReliabilityDismissed,
       'customCategoriesJson': jsonEncode(
         settings.customCategories.map((c) => c.toJson()).toList(),
       ),

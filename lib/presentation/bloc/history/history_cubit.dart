@@ -9,23 +9,32 @@ class HistoryState extends Equatable {
 
   const HistoryState({this.logs = const [], this.isLoading = false});
 
+  /// How many entries of [status] happened in the last seven days.
+  int weekCount(HistoryActionStatus status, DateTime now) {
+    final from = DateTime(now.year, now.month, now.day - 6);
+    return logs
+        .where((l) => l.status == status && !l.actionAt.isBefore(from))
+        .length;
+  }
+
   @override
   List<Object?> get props => [logs, isLoading];
 }
 
+/// Reloaded by the listener in `app.dart` whenever [ReminderBloc] finishes a
+/// change, so screens never need to refresh it themselves.
 class HistoryCubit extends Cubit<HistoryState> {
   final ReminderRepository _repository;
 
   HistoryCubit(this._repository) : super(const HistoryState(isLoading: true));
 
   Future<void> loadHistory() async {
-    emit(HistoryState(logs: state.logs, isLoading: true));
     final logs = await _repository.getHistoryLogs();
-    emit(HistoryState(logs: logs, isLoading: false));
+    if (!isClosed) emit(HistoryState(logs: logs));
   }
 
   Future<void> clearHistory() async {
     await _repository.clearHistoryLogs();
-    emit(const HistoryState(logs: [], isLoading: false));
+    emit(const HistoryState());
   }
 }

@@ -203,8 +203,8 @@ class AlarmAudioService {
 
   /// Stops both Flutter audio/vibration AND Android's native AlarmForegroundService.
   Future<void> stopAlarm() async {
-    await _stopLocalAudioAndVibrationOnly();
     await AlarmSchedulerService.instance.stopNativeRinging();
+    await _stopLocalAudioAndVibrationOnly();
 
     try {
       await WakelockPlus.disable();

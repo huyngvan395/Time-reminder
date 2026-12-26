@@ -17,8 +17,17 @@ class LocalDatabase {
       fullPath,
       version: AppConstants.dbVersion,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _db!;
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute(
+        'ALTER TABLE reminders ADD COLUMN snoozed_until_ms INTEGER',
+      );
+    }
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -29,6 +38,7 @@ class LocalDatabase {
         title TEXT NOT NULL,
         notes TEXT,
         scheduled_at_ms INTEGER NOT NULL,
+        snoozed_until_ms INTEGER,
         recurrence_type INTEGER NOT NULL,
         weekly_days_json TEXT,
         monthly_day INTEGER,

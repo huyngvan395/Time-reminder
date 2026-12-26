@@ -3,6 +3,7 @@ package com.chronoglass.app.chronoglass
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class NativeAlarmPayload(
@@ -13,8 +14,17 @@ data class NativeAlarmPayload(
     val ringtonePath: String,
     val isAsset: Boolean,
     val dismissChallenge: String,
-    val snoozeMinutes: Int = 5
+    val snoozeMinutes: Int = 10,
+    val canSnooze: Boolean = true,
+    /** Minutes before the alarm at which to post a heads-up. */
+    val preReminders: List<Int> = emptyList(),
+    val locale: String = "vi"
 ) {
+    val isVi: Boolean get() = locale == "vi"
+
+    /** Alarms with a harder challenge can only be stopped from the full-screen page. */
+    val canStopDirectly: Boolean get() = dismissChallenge == "slide"
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("triggerAtMillis", triggerAtMillis)
@@ -24,6 +34,9 @@ data class NativeAlarmPayload(
         put("isAsset", isAsset)
         put("dismissChallenge", dismissChallenge)
         put("snoozeMinutes", snoozeMinutes)
+        put("canSnooze", canSnooze)
+        put("preReminders", JSONArray(preReminders))
+        put("locale", locale)
     }
 
     fun toMap(): Map<String, Any> = mapOf(
@@ -46,7 +59,11 @@ data class NativeAlarmPayload(
             ringtonePath = obj.optString("ringtonePath", "assets/sounds/morning_marimba.wav"),
             isAsset = obj.optBoolean("isAsset", true),
             dismissChallenge = obj.optString("dismissChallenge", "slide"),
-            snoozeMinutes = obj.optInt("snoozeMinutes", 5)
+            snoozeMinutes = obj.optInt("snoozeMinutes", 10),
+            canSnooze = obj.optBoolean("canSnooze", true),
+            preReminders = obj.optJSONArray("preReminders")
+                ?.let { array -> List(array.length()) { array.getInt(it) } } ?: emptyList(),
+            locale = obj.optString("locale", "vi")
         )
     }
 }
@@ -58,6 +75,7 @@ data class NativeAlarmPayload(
 object AlarmStorageHelper {
     private const val PREFS_NAME = "chronoglass_native_alarms"
     private const val KEY_ACTIVE_RINGING = "__active_ringing_alarm__"
+    private const val KEY_QUEUED_ANSWERS = "__queued_answers__"
 
     private fun prefs(context: Context): SharedPreferences {
         val storageContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -100,6 +118,20 @@ object AlarmStorageHelper {
             }
         }
         return result
+    }
+
+    @Synchronized
+    fun queueAnswer(context: Context, answer: JSONObject) {
+        val queue = JSONArray(prefs(context).getString(KEY_QUEUED_ANSWERS, "[]"))
+        queue.put(answer)
+        prefs(context).edit().putString(KEY_QUEUED_ANSWERS, queue.toString()).commit()
+    }
+
+    @Synchronized
+    fun takeQueuedAnswers(context: Context): List<JSONObject> {
+        val queue = JSONArray(prefs(context).getString(KEY_QUEUED_ANSWERS, "[]"))
+        prefs(context).edit().remove(KEY_QUEUED_ANSWERS).commit()
+        return List(queue.length()) { queue.getJSONObject(it) }
     }
 
     fun saveRingingAlarm(context: Context, payload: NativeAlarmPayload) {

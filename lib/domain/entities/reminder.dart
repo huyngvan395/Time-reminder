@@ -14,9 +14,16 @@ class Reminder extends Equatable {
   final String? batchGroupId;
   final String title;
   final String notes;
+  /// The occurrence this reminder is for. Snoozing never changes it, so recurring
+  /// reminders keep their original time of day.
   final DateTime scheduledAt;
+
+  /// When snoozed, the moment the alarm rings again. Null otherwise.
+  final DateTime? snoozedUntil;
   final RecurrenceType recurrenceType;
   final List<int> weeklyDays; // 1 = Mon .. 7 = Sun
+  /// Intended day of month, kept for monthly and yearly rules so that a clamped
+  /// occurrence (31 -> Feb 28) does not shift later ones.
   final int? monthlyDay;
   final bool monthlyLastDay;
   final int? originYear; // For yearly birthday/anniversary age counter
@@ -43,6 +50,7 @@ class Reminder extends Equatable {
     required this.title,
     this.notes = '',
     required this.scheduledAt,
+    this.snoozedUntil,
     this.recurrenceType = RecurrenceType.once,
     this.weeklyDays = const [],
     this.monthlyDay,
@@ -71,6 +79,17 @@ class Reminder extends Equatable {
   int preReminderNotificationId(int index) =>
       ((id.hashCode ^ (index + 1) * 31) & 0x7FFFFFFF);
 
+  /// When the alarm actually rings.
+  DateTime get triggerAt => snoozedUntil ?? scheduledAt;
+
+  bool get isRecurring => recurrenceType != RecurrenceType.once;
+
+  bool get isSnoozed => snoozedUntil != null;
+
+  /// A one-time reminder whose moment passed without being completed.
+  bool isOverdue(DateTime now) =>
+      !isCompleted && !isRecurring && !triggerAt.isAfter(now);
+
   bool get canSnooze => currentSnoozeCount < maxSnoozeCount;
 
   Reminder copyWith({
@@ -79,6 +98,8 @@ class Reminder extends Equatable {
     String? title,
     String? notes,
     DateTime? scheduledAt,
+    DateTime? snoozedUntil,
+    bool clearSnooze = false,
     RecurrenceType? recurrenceType,
     List<int>? weeklyDays,
     int? monthlyDay,
@@ -107,6 +128,7 @@ class Reminder extends Equatable {
       title: title ?? this.title,
       notes: notes ?? this.notes,
       scheduledAt: scheduledAt ?? this.scheduledAt,
+      snoozedUntil: clearSnooze ? null : (snoozedUntil ?? this.snoozedUntil),
       recurrenceType: recurrenceType ?? this.recurrenceType,
       weeklyDays: weeklyDays ?? this.weeklyDays,
       monthlyDay: monthlyDay ?? this.monthlyDay,
@@ -139,6 +161,7 @@ class Reminder extends Equatable {
         title,
         notes,
         scheduledAt,
+        snoozedUntil,
         recurrenceType,
         weeklyDays,
         monthlyDay,

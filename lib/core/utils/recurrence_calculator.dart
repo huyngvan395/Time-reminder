@@ -1,15 +1,22 @@
 import '../../domain/entities/reminder.dart';
 import 'date_time_utils.dart';
 
-/// Pure, timezone-safe recurrence & pre-reminder calculator.
+/// Pure recurrence rules, computed on the local calendar so that a daylight
+/// saving change never shifts the time of day.
+///
+/// `RecurrenceEngine.kt` implements the same rules for alarms answered while
+/// Flutter is not running. `test/fixtures/recurrence_cases.txt` is run against
+/// both; change them together.
 class RecurrenceCalculator {
   RecurrenceCalculator._();
 
-  /// Computes the next occurrence strictly after [reference] for a recurring reminder.
-  /// Returns `null` for one-time reminders.
+  /// The next occurrence strictly after [after], or `null` for one-time
+  /// reminders.
   static DateTime? computeNextOccurrence(Reminder reminder, {DateTime? after}) {
     final ref = after ?? DateTime.now();
     final base = reminder.scheduledAt;
+    DateTime at(int year, int month, int day) =>
+        DateTime(year, month, day, base.hour, base.minute);
 
     switch (reminder.recurrenceType) {
       case RecurrenceType.once:
@@ -18,86 +25,122 @@ class RecurrenceCalculator {
       case RecurrenceType.weekly:
         final days = reminder.weeklyDays.isEmpty
             ? [base.weekday]
-            : (List<int>.from(reminder.weeklyDays)..sort());
-        DateTime candidate = DateTime(
-          ref.year,
-          ref.month,
-          ref.day,
-          base.hour,
-          base.minute,
-        );
+            : reminder.weeklyDays;
         for (int i = 0; i <= 7; i++) {
-          final check = candidate.add(Duration(days: i));
-          if (days.contains(check.weekday) && check.isAfter(ref)) {
-            return check;
-          }
-        }
-        return candidate.add(const Duration(days: 7));
-
-      case RecurrenceType.monthly:
-        int year = ref.year;
-        int month = ref.month;
-        for (int i = 0; i < 24; i++) {
-          final maxDay = DateTimeUtils.daysInMonth(year, month);
-          final targetDay = reminder.monthlyLastDay
-              ? maxDay
-              : (reminder.monthlyDay ?? base.day).clamp(1, maxDay);
-          final candidate = DateTime(year, month, targetDay, base.hour, base.minute);
-          if (candidate.isAfter(ref)) return candidate;
-          month += 1;
-          if (month > 12) {
-            month = 1;
-            year += 1;
+          final candidate = at(ref.year, ref.month, ref.day + i);
+          if (days.contains(candidate.weekday) && candidate.isAfter(ref)) {
+            return candidate;
           }
         }
         return null;
 
-      case RecurrenceType.yearly:
-        int year = ref.year;
-        for (int i = 0; i < 5; i++) {
-          final maxDay = DateTimeUtils.daysInMonth(year, base.month);
-          final targetDay = base.day.clamp(1, maxDay);
-          final candidate = DateTime(year, base.month, targetDay, base.hour, base.minute);
+      case RecurrenceType.monthly:
+        for (int i = 0; i <= 12; i++) {
+          final first = DateTime(ref.year, ref.month + i);
+          final maxDay = DateTimeUtils.daysInMonth(first.year, first.month);
+          final day = reminder.monthlyLastDay
+              ? maxDay
+              : (reminder.monthlyDay ?? base.day).clamp(1, maxDay);
+          final candidate = at(first.year, first.month, day);
           if (candidate.isAfter(ref)) return candidate;
-          year += 1;
+        }
+        return null;
+
+      case RecurrenceType.yearly:
+        for (int i = 0; i <= 2; i++) {
+          final year = ref.year + i;
+          final maxDay = DateTimeUtils.daysInMonth(year, base.month);
+          final day = (reminder.monthlyDay ?? base.day).clamp(1, maxDay);
+          final candidate = at(year, base.month, day);
+          if (candidate.isAfter(ref)) return candidate;
         }
         return null;
 
       case RecurrenceType.customInterval:
         final value = (reminder.customIntervalValue ?? 1).clamp(1, 3650);
-        final step = reminder.customIntervalUnit == CustomIntervalUnit.hours
-            ? Duration(hours: value)
-            : Duration(days: value);
-        DateTime candidate = base;
-        if (!candidate.isAfter(ref)) {
-          final diffMs = ref.difference(candidate).inMilliseconds;
-          final stepMs = step.inMilliseconds;
-          final jumps = (diffMs ~/ stepMs) + 1;
-          candidate = candidate.add(Duration(milliseconds: jumps * stepMs));
+        if (base.isAfter(ref)) return base;
+        if (reminder.customIntervalUnit == CustomIntervalUnit.hours) {
+          final step = Duration(hours: value);
+          final jumps =
+              ref.difference(base).inMilliseconds ~/ step.inMilliseconds + 1;
+          return base.add(step * jumps);
         }
-        return candidate;
+        final elapsedDays = DateTime.utc(ref.year, ref.month, ref.day)
+            .difference(DateTime.utc(base.year, base.month, base.day))
+            .inDays;
+        final jumps = elapsedDays ~/ value;
+        final candidate = at(base.year, base.month, base.day + jumps * value);
+        return candidate.isAfter(ref)
+            ? candidate
+            : at(base.year, base.month, base.day + (jumps + 1) * value);
     }
   }
 
-  /// Computes all pre-reminder timestamps that are still in the future.
+  /// Aligns a user-picked date to the rule: the first matching occurrence on or
+  /// after it that is still in the future. One-time reminders are unchanged.
+  static DateTime firstOccurrence(Reminder reminder, {DateTime? now}) {
+    final current = now ?? DateTime.now();
+    final picked = reminder.scheduledAt;
+    var first = picked;
+    if (reminder.recurrenceType == RecurrenceType.weekly ||
+        (reminder.recurrenceType == RecurrenceType.monthly &&
+            reminder.monthlyLastDay)) {
+      first = computeNextOccurrence(
+            reminder,
+            after: picked.subtract(const Duration(minutes: 1)),
+          ) ??
+          picked;
+    }
+    if (first.isAfter(current)) return first;
+    return computeNextOccurrence(reminder, after: current) ?? first;
+  }
+
+  /// The first occurrence on each day of `[from, to)`, keyed by date. Used to
+  /// show repeating reminders on every day they fall on.
+  static Map<DateTime, DateTime> occurrencesByDay(
+    Reminder reminder,
+    DateTime from,
+    DateTime to,
+  ) {
+    final result = <DateTime, DateTime>{};
+    void add(DateTime dt) {
+      if (!dt.isBefore(from) && dt.isBefore(to)) {
+        result.putIfAbsent(DateTimeUtils.dateOnly(dt), () => dt);
+      }
+    }
+
+    add(reminder.triggerAt);
+    if (!reminder.isRecurring || !reminder.isActive) return result;
+
+    final beforeRange = from.subtract(const Duration(milliseconds: 1));
+    var cursor = reminder.scheduledAt.isAfter(beforeRange)
+        ? reminder.scheduledAt
+        : beforeRange;
+    while (true) {
+      final next = computeNextOccurrence(reminder, after: cursor);
+      if (next == null || !next.isBefore(to)) return result;
+      add(next);
+      cursor = DateTime(next.year, next.month, next.day + 1)
+          .subtract(const Duration(milliseconds: 1));
+    }
+  }
+
+  /// Pre-reminder times for [mainTrigger] that are still in the future.
   static List<DateTime> computePreReminderTimestamps(
     DateTime mainTrigger,
     List<int> preReminderMinutes, {
     DateTime? now,
   }) {
     final current = now ?? DateTime.now();
-    final result = <DateTime>[];
-    for (final mins in preReminderMinutes) {
-      if (mins <= 0) continue;
-      final trigger = mainTrigger.subtract(Duration(minutes: mins));
-      if (trigger.isAfter(current)) {
-        result.add(trigger);
-      }
-    }
-    return result;
+    return [
+      for (final mins in preReminderMinutes)
+        if (mins > 0 &&
+            mainTrigger.subtract(Duration(minutes: mins)).isAfter(current))
+          mainTrigger.subtract(Duration(minutes: mins)),
+    ];
   }
 
-  /// Calculates age or anniversary year count if [originYear] is set.
+  /// Age or anniversary count when an origin year is set.
   static int? computeAnniversaryCount(Reminder reminder, {DateTime? atDate}) {
     if (reminder.recurrenceType != RecurrenceType.yearly ||
         reminder.originYear == null) {

@@ -14,7 +14,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import com.chronoglass.app.chronoglass.NativeAlarmScheduler.putExtrasFromPayload
+import com.chronoglass.app.chronoglass.NativeAlarmScheduler.putPayload
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,8 +37,8 @@ object AlarmOverlayManager {
         }
     }
 
-    fun show(context: Context, payload: NativeAlarmPayload) {
-        if (!canDrawOverlays(context)) return
+    /** [onFailed] runs if the system refuses the overlay after all. */
+    fun show(context: Context, payload: NativeAlarmPayload, onFailed: () -> Unit) {
         val appCtx = context.applicationContext
 
         mainHandler.post {
@@ -66,8 +66,7 @@ object AlarmOverlayManager {
                 pill.findViewById<TextView>(R.id.alarm_pill_time)?.text = timeStr
                 pill.findViewById<TextView>(R.id.alarm_pill_subtitle)?.text = displayTitle
 
-                // Tap pill body -> open FullScreenAlarmScreen in ChronoGlass
-                pill.findViewById<View>(R.id.alarm_pill_root)?.setOnClickListener {
+                val openAlarmScreen = View.OnClickListener {
                     dismissInternal(appCtx)
                     try {
                         val openIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -76,8 +75,7 @@ object AlarmOverlayManager {
                                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                                     Intent.FLAG_ACTIVITY_SINGLE_TOP
                             )
-                            putExtrasFromPayload(payload)
-                            putExtra(AlarmReceiver.EXTRA_IS_ALARM_LAUNCH, true)
+                            putPayload(payload)
                         }
                         appCtx.startActivity(openIntent)
                     } catch (e: Exception) {
@@ -85,14 +83,17 @@ object AlarmOverlayManager {
                     }
                 }
 
-                // Tap circular Snooze (Zz) button
-                pill.findViewById<View>(R.id.alarm_pill_snooze)?.setOnClickListener {
-                    AlarmActionReceiver.handleSnooze(appCtx, payload)
+                pill.findViewById<View>(R.id.alarm_pill_root)?.setOnClickListener(openAlarmScreen)
+
+                pill.findViewById<View>(R.id.alarm_pill_snooze)?.apply {
+                    visibility = if (payload.canSnooze) View.VISIBLE else View.GONE
+                    setOnClickListener { AlarmActionReceiver.handleSnooze(appCtx, payload) }
                 }
 
-                // Tap circular Stop (■) button
+                // A dismiss challenge has to be solved on the full-screen page
                 pill.findViewById<View>(R.id.alarm_pill_stop)?.setOnClickListener {
-                    AlarmActionReceiver.handleDismiss(appCtx, payload)
+                    if (payload.canStopDirectly) AlarmActionReceiver.handleDismiss(appCtx, payload)
+                    else openAlarmScreen.onClick(it)
                 }
 
                 wrapper.addView(pill)
@@ -135,6 +136,7 @@ object AlarmOverlayManager {
                 Log.i(TAG, "Displayed floating alarm pill overlay for ${payload.id}")
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to attach overlay pill: ${e.message}")
+                onFailed()
             }
         }
     }

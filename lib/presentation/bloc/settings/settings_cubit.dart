@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../data/datasources/settings_local_source.dart';
 import '../../../domain/entities/app_settings.dart';
@@ -8,8 +9,8 @@ class SettingsCubit extends Cubit<AppSettings> {
 
   SettingsCubit(this._source) : super(_source.loadSettings());
 
-  Future<void> toggleTheme(bool isDarkAurora) async {
-    final next = state.copyWith(isDarkAurora: isDarkAurora);
+  Future<void> setThemeMode(ThemeMode mode) async {
+    final next = state.copyWith(themeMode: mode);
     emit(next);
     await _source.saveSettings(next);
   }
@@ -34,12 +35,6 @@ class SettingsCubit extends Cubit<AppSettings> {
 
   Future<void> setDefaultAlarmSound(String soundId) async {
     final next = state.copyWith(defaultAlarmSoundId: soundId);
-    emit(next);
-    await _source.saveSettings(next);
-  }
-
-  Future<void> dismissReliabilityBanner() async {
-    final next = state.copyWith(onboardingReliabilityDismissed: true);
     emit(next);
     await _source.saveSettings(next);
   }

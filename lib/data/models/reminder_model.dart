@@ -9,6 +9,7 @@ class ReminderModel extends Reminder {
     required super.title,
     super.notes,
     required super.scheduledAt,
+    super.snoozedUntil,
     super.recurrenceType,
     super.weeklyDays,
     super.monthlyDay,
@@ -39,6 +40,7 @@ class ReminderModel extends Reminder {
       title: r.title,
       notes: r.notes,
       scheduledAt: r.scheduledAt,
+      snoozedUntil: r.snoozedUntil,
       recurrenceType: r.recurrenceType,
       weeklyDays: r.weeklyDays,
       monthlyDay: r.monthlyDay,
@@ -70,6 +72,7 @@ class ReminderModel extends Reminder {
       'title': title,
       'notes': notes,
       'scheduled_at_ms': scheduledAt.millisecondsSinceEpoch,
+      'snoozed_until_ms': snoozedUntil?.millisecondsSinceEpoch,
       'recurrence_type': recurrenceType.index,
       'weekly_days_json': jsonEncode(weeklyDays),
       'monthly_day': monthlyDay,
@@ -105,6 +108,9 @@ class ReminderModel extends Reminder {
       title: map['title'] as String,
       notes: (map['notes'] as String?) ?? '',
       scheduledAt: DateTime.fromMillisecondsSinceEpoch(map['scheduled_at_ms'] as int),
+      snoozedUntil: map['snoozed_until_ms'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(map['snoozed_until_ms'] as int),
       recurrenceType: RecurrenceType.values[(map['recurrence_type'] as int?) ?? 0],
       weeklyDays: weeklyRaw.map((e) => e as int).toList(),
       monthlyDay: map['monthly_day'] as int?,
@@ -137,6 +143,7 @@ class ReminderModel extends Reminder {
         'title': title,
         'notes': notes,
         'scheduledAt': scheduledAt.toIso8601String(),
+        'snoozedUntil': snoozedUntil?.toIso8601String(),
         'recurrenceType': recurrenceType.name,
         'weeklyDays': weeklyDays,
         'monthlyDay': monthlyDay,
@@ -167,6 +174,9 @@ class ReminderModel extends Reminder {
       title: json['title'] as String,
       notes: (json['notes'] as String?) ?? '',
       scheduledAt: DateTime.parse(json['scheduledAt'] as String),
+      snoozedUntil: json['snoozedUntil'] == null
+          ? null
+          : DateTime.parse(json['snoozedUntil'] as String),
       recurrenceType: RecurrenceType.values.firstWhere(
         (e) => e.name == json['recurrenceType'],
         orElse: () => RecurrenceType.once,

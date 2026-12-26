@@ -1,22 +1,21 @@
 import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 import 'reminder_category.dart';
 
 class AppSettings extends Equatable {
-  final bool isDarkAurora;
+  final ThemeMode themeMode;
   final String locale; // 'vi' or 'en'
   final int defaultSnoozeMinutes;
   final int defaultMaxSnooze;
   final String defaultAlarmSoundId;
-  final bool onboardingReliabilityDismissed;
   final List<ReminderCategory> customCategories;
 
   const AppSettings({
-    this.isDarkAurora = true,
+    this.themeMode = ThemeMode.system,
     this.locale = 'vi',
     this.defaultSnoozeMinutes = 10,
     this.defaultMaxSnooze = 3,
     this.defaultAlarmSoundId = 'morning_marimba',
-    this.onboardingReliabilityDismissed = false,
     this.customCategories = const [],
   });
 
@@ -33,34 +32,30 @@ class AppSettings extends Equatable {
   }
 
   AppSettings copyWith({
-    bool? isDarkAurora,
+    ThemeMode? themeMode,
     String? locale,
     int? defaultSnoozeMinutes,
     int? defaultMaxSnooze,
     String? defaultAlarmSoundId,
-    bool? onboardingReliabilityDismissed,
     List<ReminderCategory>? customCategories,
   }) {
     return AppSettings(
-      isDarkAurora: isDarkAurora ?? this.isDarkAurora,
+      themeMode: themeMode ?? this.themeMode,
       locale: locale ?? this.locale,
       defaultSnoozeMinutes: defaultSnoozeMinutes ?? this.defaultSnoozeMinutes,
       defaultMaxSnooze: defaultMaxSnooze ?? this.defaultMaxSnooze,
       defaultAlarmSoundId: defaultAlarmSoundId ?? this.defaultAlarmSoundId,
-      onboardingReliabilityDismissed:
-          onboardingReliabilityDismissed ?? this.onboardingReliabilityDismissed,
       customCategories: customCategories ?? this.customCategories,
     );
   }
 
   @override
   List<Object?> get props => [
-        isDarkAurora,
+        themeMode,
         locale,
         defaultSnoozeMinutes,
         defaultMaxSnooze,
         defaultAlarmSoundId,
-        onboardingReliabilityDismissed,
         customCategories,
       ];
 }

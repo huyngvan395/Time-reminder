@@ -12,7 +12,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
     <uses-permission android:name="org.codeaurora.permission.POWER_OFF_ALARM" />
 
     <application
@@ -27,9 +26,6 @@
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:directBootAware="true"
             android:windowSoftInputMode="adjustResize">
             <meta-data
                 android:name="io.flutter.embedding.android.NormalTheme"
@@ -65,14 +61,8 @@
         <receiver
             android:name=".AlarmActionReceiver"
             android:enabled="true"
-            android:exported="true"
-            android:directBootAware="true"
-            tools:ignore="ExportedReceiver">
-            <intent-filter>
-                <action android:name="com.chronoglass.app.chronoglass.ACTION_DISMISS_ALARM" />
-                <action android:name="com.chronoglass.app.chronoglass.ACTION_SNOOZE_ALARM" />
-            </intent-filter>
-        </receiver>
+            android:exported="false"
+            android:directBootAware="true" />
 
         <service
             android:name=".AlarmForegroundService"
@@ -81,7 +71,7 @@
             android:directBootAware="true"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- flutter_local_notifications receivers (parallel heads-up popup & pre-reminders) -->
+        <!-- flutter_local_notifications: kept so pre-reminders scheduled by v1.0.11 and older still work -->
         <receiver
             android:exported="false"
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />

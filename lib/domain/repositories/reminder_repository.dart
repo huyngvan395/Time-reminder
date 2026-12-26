@@ -9,6 +9,7 @@ abstract class ReminderRepository {
   Future<void> deleteReminder(String id);
   Future<List<HistoryLog>> getHistoryLogs();
   Future<void> addHistoryLog(HistoryLog log);
+  Future<void> deleteHistoryLog(String id);
   Future<void> clearHistoryLogs();
   Future<void> replaceAllReminders(List<Reminder> reminders);
 }

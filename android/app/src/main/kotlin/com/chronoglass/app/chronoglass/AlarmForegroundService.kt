@@ -17,18 +17,14 @@ class AlarmForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // After process death the system restarts the service with a null intent; carry on ringing
+        // only if an alarm really was interrupted.
         val payload = NativeAlarmScheduler.payloadFromIntent(intent)
             ?: AlarmStorageHelper.getRingingAlarm(this)
-            ?: NativeAlarmPayload(
-                id = "default_alarm",
-                triggerAtMillis = System.currentTimeMillis(),
-                title = "ChronoGlass Alarm",
-                body = "Báo thức đang reo",
-                ringtonePath = "assets/sounds/morning_marimba.wav",
-                isAsset = true,
-                dismissChallenge = "slide",
-                snoozeMinutes = 5
-            )
+        if (payload == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         val notification = AlarmRingerController.startRinging(this, payload)
 

@@ -8,198 +8,143 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 import '../core/constants/app_constants.dart';
-import '../core/utils/recurrence_calculator.dart';
 import '../domain/entities/reminder.dart';
 import 'ringtone_service.dart';
 
-class NotificationInteractionEvent {
+sealed class AlarmEvent {
   final String reminderId;
-  final String? titleOverride;
-  final String? bodyOverride;
-  final String? actionId;
-  final int? snoozeMinutesOverride;
-  final bool isStrongAlarm;
-
-  const NotificationInteractionEvent({
-    required this.reminderId,
-    this.titleOverride,
-    this.bodyOverride,
-    this.actionId,
-    this.snoozeMinutesOverride,
-    this.isStrongAlarm = true,
-  });
+  const AlarmEvent(this.reminderId);
 }
 
-@pragma('vm:entry-point')
-void chronoGlassNotificationBgResponse(NotificationResponse response) {
-  debugPrint(
-    'Background notification action: ${response.actionId} -> ${response.payload}',
-  );
+/// An alarm is ringing and needs its full-screen page.
+class AlarmFired extends AlarmEvent {
+  final String title;
+  final String body;
+  const AlarmFired(super.reminderId, {this.title = '', this.body = ''});
 }
 
+/// Android answered or timed out an alarm on its own. Storage is already up to
+/// date; the app only needs to reload.
+class RemindersChanged extends AlarmEvent {
+  const RemindersChanged(super.reminderId);
+}
+
+/// Hands reminders to the platform. On Android everything, pre-reminders
+/// included, goes to the Kotlin alarm engine; iOS uses local notifications.
 class AlarmSchedulerService {
   AlarmSchedulerService._();
   static final AlarmSchedulerService instance = AlarmSchedulerService._();
 
-  static const MethodChannel _nativeAlarmChannel =
+  static const MethodChannel _native =
       MethodChannel('com.chronoglass.app/native_alarm');
+
+  /// Same as `ReminderDbSync.TEST_ALARM_ID` in Kotlin.
   static const String testAlarmId = 'chronoglass_test_5s_alarm';
 
   final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
+  final StreamController<AlarmEvent> _events =
+      StreamController<AlarmEvent>.broadcast();
 
-  final StreamController<NotificationInteractionEvent> _interactionController =
-      StreamController<NotificationInteractionEvent>.broadcast();
+  Stream<AlarmEvent> get events => _events.stream;
 
-  Stream<NotificationInteractionEvent> get onInteraction =>
-      _interactionController.stream;
+  AlarmFired? _pendingLaunchAlarm;
 
-  NotificationInteractionEvent? _pendingLaunchEvent;
-  NotificationInteractionEvent? consumePendingLaunchEvent() {
-    final e = _pendingLaunchEvent;
-    _pendingLaunchEvent = null;
-    return e;
+  /// The alarm that launched the app, once.
+  AlarmFired? takePendingLaunchAlarm() {
+    final alarm = _pendingLaunchAlarm;
+    _pendingLaunchAlarm = null;
+    return alarm;
   }
-
-  /// In-memory scheduled timestamp for the 5-second test alarm
-  /// so the foreground watchdog fires it cleanly when inside the app.
-  DateTime? pendingTestAlarmAt;
 
   bool _initialized = false;
 
   Future<void> init() async {
     if (_initialized) return;
+    _initialized = true;
+    if (Platform.isAndroid) {
+      await _initAndroid();
+    } else {
+      await _initIos();
+    }
+  }
 
+  Future<void> _initAndroid() async {
+    _native.setMethodCallHandler((call) async {
+      final args = call.arguments as Map<dynamic, dynamic>? ?? const {};
+      switch (call.method) {
+        case 'onAlarmFired':
+          final alarm = _parseAlarm(args);
+          if (alarm != null) _events.add(alarm);
+        case 'onRemindersChanged':
+          _events.add(RemindersChanged(args['id'] as String? ?? ''));
+      }
+    });
+
+    try {
+      final ringing = await _native
+          .invokeMethod<Map<dynamic, dynamic>>('getPendingAlarm');
+      if (ringing != null) _pendingLaunchAlarm = _parseAlarm(ringing);
+    } catch (e) {
+      debugPrint('getPendingAlarm warning: $e');
+    }
+
+    // Up to v1.0.11 pre-reminders were scheduled through this plugin. Clear
+    // them so they do not show up twice; the resync at launch re-creates them.
+    try {
+      await _notifications.initialize(
+        const InitializationSettings(
+          android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        ),
+      );
+      for (final old in await _notifications.pendingNotificationRequests()) {
+        await _notifications.cancel(old.id);
+      }
+    } catch (e) {
+      debugPrint('Legacy pre-reminder cleanup warning: $e');
+    }
+  }
+
+  AlarmFired? _parseAlarm(Map<dynamic, dynamic> args) {
+    final id = args['id'] as String?;
+    if (id == null || id.isEmpty) return null;
+    return AlarmFired(
+      id,
+      title: args['title'] as String? ?? '',
+      body: args['body'] as String? ?? '',
+    );
+  }
+
+  Future<void> _initIos() async {
     tz_data.initializeTimeZones();
     try {
-      final localTz = await FlutterTimezone.getLocalTimezone();
-      tz.setLocalLocation(tz.getLocation(localTz));
+      tz.setLocalLocation(
+        tz.getLocation(await FlutterTimezone.getLocalTimezone()),
+      );
     } catch (_) {
       tz.setLocalLocation(tz.UTC);
     }
 
-    if (Platform.isAndroid) {
-      _nativeAlarmChannel.setMethodCallHandler((call) async {
-        if (call.method == 'onAlarmFired') {
-          final args = call.arguments as Map<dynamic, dynamic>?;
-          final id = args?['id'] as String?;
-          final title = args?['title'] as String?;
-          final body = args?['body'] as String?;
-          if (id != null && id.isNotEmpty) {
-            _interactionController.add(
-              NotificationInteractionEvent(
-                reminderId: id,
-                titleOverride: title,
-                bodyOverride: body,
-                isStrongAlarm: true,
-              ),
-            );
-          }
-        } else if (call.method == 'onNativeAlarmAction') {
-          final args = call.arguments as Map<dynamic, dynamic>?;
-          final action = args?['action'] as String?;
-          final id = args?['id'] as String?;
-          final snoozeMins = (args?['snoozeMinutes'] as num?)?.toInt();
-          if (id != null && id.isNotEmpty) {
-            _interactionController.add(
-              NotificationInteractionEvent(
-                reminderId: id,
-                actionId: action == 'dismiss'
-                    ? AppConstants.actionComplete
-                    : AppConstants.actionSnooze10,
-                snoozeMinutesOverride: snoozeMins,
-                isStrongAlarm: true,
-              ),
-            );
-          }
-        }
-      });
-
-      // Cold-start check: did native AlarmRingerController launch MainActivity?
-      try {
-        final pending = await _nativeAlarmChannel
-            .invokeMethod<Map<dynamic, dynamic>>('getPendingAlarm');
-        final id = pending?['id'] as String?;
-        final title = pending?['title'] as String?;
-        final body = pending?['body'] as String?;
-        if (id != null && id.isNotEmpty) {
-          _pendingLaunchEvent = NotificationInteractionEvent(
-            reminderId: id,
-            titleOverride: title,
-            bodyOverride: body,
-            isStrongAlarm: true,
-          );
-        }
-      } catch (e) {
-        debugPrint('getPendingAlarm warning: $e');
-      }
-    }
-
-    const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const iosSettings = DarwinInitializationSettings(
-      requestAlertPermission: true,
-      requestBadgePermission: true,
-      requestSoundPermission: true,
-    );
-
     await _notifications.initialize(
-      const InitializationSettings(android: androidSettings, iOS: iosSettings),
-      onDidReceiveNotificationResponse: _handleForegroundResponse,
-      onDidReceiveBackgroundNotificationResponse:
-          chronoGlassNotificationBgResponse,
+      const InitializationSettings(iOS: DarwinInitializationSettings()),
+      onDidReceiveNotificationResponse: (response) {
+        final alarm = _parsePayload(response.payload);
+        if (alarm != null) _events.add(alarm);
+      },
     );
-
-    await _createAndroidChannels();
-
-    final launchDetails =
-        await _notifications.getNotificationAppLaunchDetails();
-    if (_pendingLaunchEvent == null &&
-        launchDetails?.didNotificationLaunchApp == true &&
-        launchDetails?.notificationResponse != null) {
-      final event = _parseResponse(launchDetails!.notificationResponse!);
-      if (event != null) {
-        _pendingLaunchEvent = event;
-      }
-    }
-
-    _initialized = true;
-  }
-
-  Future<void> _createAndroidChannels() async {
-    if (!Platform.isAndroid) return;
-    final androidPlugin = _notifications.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
-    if (androidPlugin == null) return;
-
-    await androidPlugin.createNotificationChannel(
-      const AndroidNotificationChannel(
-        AppConstants.preReminderChannelId,
-        AppConstants.preReminderChannelName,
-        description: AppConstants.preReminderChannelDesc,
-        importance: Importance.high,
-        playSound: true,
-      ),
-    );
-  }
-
-  void _handleForegroundResponse(NotificationResponse response) {
-    final event = _parseResponse(response);
-    if (event != null) {
-      _interactionController.add(event);
+    final launch = await _notifications.getNotificationAppLaunchDetails();
+    if (launch?.didNotificationLaunchApp ?? false) {
+      _pendingLaunchAlarm = _parsePayload(launch!.notificationResponse?.payload);
     }
   }
 
-  NotificationInteractionEvent? _parseResponse(NotificationResponse response) {
-    if (response.payload == null || response.payload!.isEmpty) return null;
+  AlarmFired? _parsePayload(String? payload) {
+    if (payload == null || payload.isEmpty) return null;
     try {
-      final data = jsonDecode(response.payload!) as Map<String, dynamic>;
-      final reminderId = data['reminderId'] as String?;
-      if (reminderId == null) return null;
-      return NotificationInteractionEvent(
-        reminderId: reminderId,
-        actionId: response.actionId,
-        isStrongAlarm: true,
-      );
+      final data = jsonDecode(payload) as Map<String, dynamic>;
+      // Tapping a pre-reminder just opens the app.
+      if (data['pre'] == true) return null;
+      return AlarmFired(data['reminderId'] as String);
     } catch (_) {
       return null;
     }
@@ -208,222 +153,151 @@ class AlarmSchedulerService {
   Future<bool> isNativeRinging() async {
     if (!Platform.isAndroid) return false;
     try {
-      return await _nativeAlarmChannel.invokeMethod<bool>('isNativeRinging') ??
-          false;
+      return await _native.invokeMethod<bool>('isNativeRinging') ?? false;
     } catch (_) {
       return false;
     }
   }
 
-  Future<void> stopNativeRinging() async {
+  Future<void> stopNativeRinging() => _invoke('stopRinging');
+
+  Future<void> openNativeAppSettings() => _invoke('openAppSettings');
+
+  Future<void> openOemAutoStartSettings() => _invoke('openAutoStartSettings');
+
+  Future<void> _invoke(String method) async {
     if (!Platform.isAndroid) return;
     try {
-      await _nativeAlarmChannel.invokeMethod('stopRinging');
+      await _native.invokeMethod<void>(method);
     } catch (e) {
-      debugPrint('stopNativeRinging warning: $e');
+      debugPrint('$method warning: $e');
     }
   }
 
-  Future<void> openNativeAppSettings() async {
-    if (!Platform.isAndroid) return;
-    try {
-      await _nativeAlarmChannel.invokeMethod('openAppSettings');
-    } catch (_) {}
-  }
-
-  Future<void> openOemAutoStartSettings() async {
-    if (!Platform.isAndroid) return;
-    try {
-      await _nativeAlarmChannel.invokeMethod('openAutoStartSettings');
-    } catch (_) {}
-  }
-
-  /// Schedules a real 5-second test alarm through the 100% Native Android Alarm Engine.
-  Future<DateTime> scheduleQuickTestAlarm({String locale = 'vi'}) async {
-    final triggerAt = DateTime.now().add(const Duration(seconds: 5));
-    pendingTestAlarmAt = triggerAt;
-    final testTitle = locale == 'vi'
-        ? 'Báo thức thử nghiệm (5 giây)'
-        : '5-Second Alarm Test';
-
-    final testReminder = Reminder(
-      id: testAlarmId,
-      title: testTitle,
-      notes: locale == 'vi'
-          ? 'Kiểm tra popup nổi trên màn hình chính, chuông báo thức và rung.'
-          : 'Verifying floating alarm pill popup, ringtone & vibration.',
-      scheduledAt: triggerAt,
-      alertMode: AlertMode.strongAlarm,
-      alarmSoundId: AppConstants.systemDefaultRingtoneToken,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-    );
-
-    await scheduleReminder(testReminder, locale: locale);
-    return triggerAt;
-  }
-
-  /// Schedules an exact calendar-date & time alarm via the 100% Native Android Alarm Engine
-  /// (`AlarmManager.setAlarmClock` + Exact-Epoch RTC + `AlarmReceiver` -> `AlarmRingerController` +
-  /// Floating Pill Overlay + Custom Heads-Up Notification + `AlarmForegroundService`).
-  Future<void> scheduleReminder(
-    Reminder reminder, {
-    String locale = 'vi',
-    String? globalDefaultSoundId,
-  }) async {
-    await cancelReminder(reminder);
-    if (!reminder.isActive || reminder.isCompleted) return;
-
+  /// Rings a throwaway alarm in five seconds, through the real alarm path.
+  Future<void> scheduleQuickTestAlarm({String locale = 'vi'}) {
     final now = DateTime.now();
-    DateTime effectiveTrigger = reminder.scheduledAt;
-    if (!effectiveTrigger.isAfter(now)) {
-      if (effectiveTrigger.isAfter(now.subtract(const Duration(seconds: 65)))) {
-        effectiveTrigger = now.add(const Duration(seconds: 2));
-      } else {
-        return;
-      }
-    }
-
-    final resolvedTone = RingtoneService.instance.resolveRingtone(
-      reminder.alarmSoundId,
-      globalDefaultId: globalDefaultSoundId,
+    final vi = locale == 'vi';
+    return scheduleReminder(
+      Reminder(
+        id: testAlarmId,
+        title: vi ? 'Báo thức thử' : 'Test alarm',
+        notes: vi
+            ? 'Chuông, rung và màn hình khóa đang hoạt động.'
+            : 'Sound, vibration and lock screen are working.',
+        scheduledAt: now.add(const Duration(seconds: 5)),
+        createdAt: now,
+        updatedAt: now,
+      ),
+      locale: locale,
     );
-    final bool isAsset = !resolvedTone.isCustom;
-    final String ringtonePath = isAsset
-        ? 'assets/${resolvedTone.assetPath ?? 'sounds/morning_marimba.wav'}'
-        : (resolvedTone.filePath ?? 'assets/sounds/morning_marimba.wav');
+  }
 
-    final body = reminder.notes.isEmpty
-        ? (locale == 'vi'
-            ? 'Đến giờ nhắc nhở • Chạm để mở'
-            : 'Alarm ringing • Tap to open')
-        : reminder.notes;
+  /// Brings the platform alarm in line with [reminder]: scheduled if it is on
+  /// and in the future, cancelled otherwise.
+  Future<void> scheduleReminder(Reminder reminder, {String locale = 'vi'}) async {
+    if (!reminder.isActive || reminder.isCompleted) {
+      await cancelReminder(reminder);
+      return;
+    }
+    // Due already: it is ringing right now, or about to be caught up.
+    if (!reminder.triggerAt.isAfter(DateTime.now())) return;
+
+    final vi = locale == 'vi';
+    final body = reminder.notes.isNotEmpty
+        ? reminder.notes
+        : (vi ? 'Đến giờ rồi. Chạm để mở.' : 'It\'s time. Tap to open.');
+    // A snooze is only minutes away, so early notices would be noise.
+    final preReminders = reminder.isSnoozed
+        ? const <int>[]
+        : reminder.preReminderMinutes
+            .where((m) => m > 0)
+            .take(AppConstants.maxPreReminders)
+            .toList();
 
     if (Platform.isAndroid) {
-      // Single clean Native Android Alarm Engine — zero race conditions with flutter_local_notifications
-      try {
-        await _nativeAlarmChannel.invokeMethod('scheduleAlarm', {
-          'id': reminder.id,
-          'triggerAtMillis': effectiveTrigger.millisecondsSinceEpoch,
-          'title': reminder.title,
-          'body': body,
-          'ringtonePath': ringtonePath,
-          'isAsset': isAsset,
-          'dismissChallenge': reminder.dismissChallenge.name,
-          'snoozeMinutes': reminder.snoozeIntervalMinutes,
-        });
-      } catch (e) {
-        debugPrint('Native scheduleAlarm warning: $e');
-      }
-    } else {
-      // iOS scheduling via flutter_local_notifications
-      final tzScheduled = tz.TZDateTime.from(effectiveTrigger, tz.local);
-      final payload = jsonEncode({
-        'reminderId': reminder.id,
-        'isStrongAlarm': true,
-        'alarmSoundId': reminder.alarmSoundId,
+      final tone = RingtoneService.instance.resolveRingtone(reminder.alarmSoundId);
+      final isAsset = !tone.isCustom;
+      await _native.invokeMethod<bool>('scheduleAlarm', {
+        'id': reminder.id,
+        'triggerAtMillis': reminder.triggerAt.millisecondsSinceEpoch,
+        'title': reminder.title,
+        'body': body,
+        'ringtonePath': isAsset ? 'assets/${tone.assetPath}' : tone.filePath,
+        'isAsset': isAsset,
+        'dismissChallenge': reminder.dismissChallenge.name,
+        'snoozeMinutes': reminder.snoozeIntervalMinutes,
+        'canSnooze': reminder.canSnooze,
+        'preReminders': preReminders,
+        'locale': locale,
       });
-      try {
-        await _notifications.zonedSchedule(
-          reminder.notificationId,
-          reminder.title,
-          body,
-          tzScheduled,
-          const NotificationDetails(
-            iOS: DarwinNotificationDetails(
-              presentAlert: true,
-              presentBadge: true,
-              presentSound: true,
-              interruptionLevel: InterruptionLevel.timeSensitive,
-            ),
-          ),
-          androidScheduleMode: AndroidScheduleMode.alarmClock,
-          uiLocalNotificationDateInterpretation:
-              UILocalNotificationDateInterpretation.absoluteTime,
-          payload: payload,
-        );
-      } catch (e) {
-        debugPrint('iOS zonedSchedule warning: $e');
-      }
+      return;
     }
 
-    // Schedule Pre-Reminders (Nhắc trước)
-    final preDates = RecurrenceCalculator.computePreReminderTimestamps(
-      effectiveTrigger,
-      reminder.preReminderMinutes,
-      now: now,
+    await cancelReminder(reminder);
+    await _scheduleIos(
+      reminder.notificationId,
+      reminder.title,
+      body,
+      reminder.triggerAt,
+      {'reminderId': reminder.id},
+      urgent: true,
     );
-    final payload = jsonEncode({
-      'reminderId': reminder.id,
-      'isStrongAlarm': true,
-      'alarmSoundId': reminder.alarmSoundId,
-    });
-    for (int i = 0; i < preDates.length; i++) {
-      final preDt = preDates[i];
-      final mins = reminder.preReminderMinutes[i];
-      final preTitle = locale == 'vi'
-          ? 'Nhắc trước: ${reminder.title}'
-          : 'Upcoming: ${reminder.title}';
-      final preBody = locale == 'vi'
-          ? 'Sắp diễn ra trong $mins phút nữa'
-          : 'Starting in $mins minutes';
-      try {
-        await _notifications.zonedSchedule(
-          reminder.preReminderNotificationId(i),
-          preTitle,
-          preBody,
-          tz.TZDateTime.from(preDt, tz.local),
-          const NotificationDetails(
-            android: AndroidNotificationDetails(
-              AppConstants.preReminderChannelId,
-              AppConstants.preReminderChannelName,
-              channelDescription: AppConstants.preReminderChannelDesc,
-              importance: Importance.high,
-              priority: Priority.high,
-            ),
-            iOS: DarwinNotificationDetails(
-              presentAlert: true,
-              presentSound: true,
-            ),
-          ),
-          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-          uiLocalNotificationDateInterpretation:
-              UILocalNotificationDateInterpretation.absoluteTime,
-          payload: payload,
-        );
-      } catch (e) {
-        debugPrint('Pre-reminder schedule warning: $e');
-      }
+    for (var i = 0; i < preReminders.length; i++) {
+      final mins = preReminders[i];
+      final at = reminder.triggerAt.subtract(Duration(minutes: mins));
+      if (!at.isAfter(DateTime.now())) continue;
+      await _scheduleIos(
+        reminder.preReminderNotificationId(i),
+        reminder.title,
+        vi ? 'Bắt đầu sau $mins phút' : 'Starts in $mins minutes',
+        at,
+        {'reminderId': reminder.id, 'pre': true},
+      );
     }
   }
 
+  Future<void> _scheduleIos(
+    int id,
+    String title,
+    String body,
+    DateTime at,
+    Map<String, Object> payload, {
+    bool urgent = false,
+  }) {
+    return _notifications.zonedSchedule(
+      id,
+      title,
+      body,
+      tz.TZDateTime.from(at, tz.local),
+      NotificationDetails(
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentSound: true,
+          interruptionLevel: urgent
+              ? InterruptionLevel.timeSensitive
+              : InterruptionLevel.active,
+        ),
+      ),
+      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
+      payload: jsonEncode(payload),
+    );
+  }
+
+  /// Removes the alarm, and silences it if it is ringing.
   Future<void> cancelReminder(Reminder reminder) async {
     if (Platform.isAndroid) {
-      try {
-        await _nativeAlarmChannel.invokeMethod('cancelAlarm', {
-          'id': reminder.id,
-        });
-      } catch (_) {}
+      await _native.invokeMethod<bool>('cancelAlarm', {
+        'id': reminder.id,
+        'stopRinging': true,
+      });
+      return;
     }
-    try {
-      await _notifications.cancel(reminder.notificationId);
-      for (int i = 0; i < 8; i++) {
-        await _notifications.cancel(reminder.preReminderNotificationId(i));
-      }
-    } catch (_) {}
-  }
-
-  Future<void> rescheduleAllActive(
-    List<Reminder> reminders, {
-    String locale = 'vi',
-  }) async {
-    try {
-      await _notifications.cancelAll();
-    } catch (_) {}
-    for (final reminder in reminders) {
-      if (reminder.isActive && !reminder.isCompleted) {
-        await scheduleReminder(reminder, locale: locale);
-      }
+    await _notifications.cancel(reminder.notificationId);
+    for (var i = 0; i < AppConstants.maxPreReminders; i++) {
+      await _notifications.cancel(reminder.preReminderNotificationId(i));
     }
   }
 }
